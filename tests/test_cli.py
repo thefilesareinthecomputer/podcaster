@@ -1,5 +1,8 @@
+import contextlib
+import io
 import os
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -39,6 +42,16 @@ class Dispatch(unittest.TestCase):
     def test_no_subcommand_exits_2(self):
         with mock.patch("sys.stdout"):
             self.assertEqual(cli.main([]), 2)
+
+    def test_version_prints_the_version_pyproject_declares(self):
+        # pyproject.toml is the one place the version is set; the release tag is read from it.
+        with open(Path(__file__).resolve().parents[1] / "pyproject.toml", "rb") as fh:
+            declared = tomllib.load(fh)["project"]["version"]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as ctx:
+            cli.main(["--version"])
+        self.assertEqual(ctx.exception.code, 0)
+        self.assertEqual(out.getvalue().strip(), f"podgen {declared}")
 
     def test_init_without_a_folder_exits_2(self):
         with mock.patch("sys.stderr"), self.assertRaises(SystemExit) as ctx:

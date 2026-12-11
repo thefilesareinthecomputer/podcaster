@@ -1,6 +1,6 @@
 [project]
 name = "podcaster"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local two-host podcast generator for Apple Silicon: script, slop gate, render."
 requires-python = ">=3.12,<3.13"
 license = "MIT"

@@ -92,7 +92,7 @@ instead of the whole episode being held in memory.
 ## Fixture-first
 
 Until an engine has completed one render on this machine,
-it renders only the packaged fixture, `src/podcaster/fixtures/short.md`.
+it renders only the packaged fixture, `src/podcaster/fixtures/short.md` (`podgen render --fixture`).
 The refusal message prints the exact command to render it.
 
 A completed render writes `~/.podcaster/first-render-ok/<engine>` with the date and the script.

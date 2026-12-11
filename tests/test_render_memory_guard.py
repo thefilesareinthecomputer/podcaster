@@ -180,9 +180,8 @@ class FixtureFirst(unittest.TestCase):
             mock.patch.object(render, "to_mp3", return_value=None),
             mock.patch.object(render, "FIRST_RENDER_DIR", self.markers),
         ):
-            return render.main(
-                ["--script", str(script), "--engine", engine_name, "--out", str(self.out), *extra]
-            )
+            which = ["--fixture"] if script is None else ["--script", str(script)]
+            return render.main([*which, "--engine", engine_name, "--out", str(self.out), *extra])
 
     def _log(self):
         logs = sorted(self.out.glob("*.json"))
@@ -226,8 +225,13 @@ class FixtureFirst(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("higgs", report)
         self.assertIn(str(self.markers / "higgs"), report)
-        self.assertIn(str(render.FIXTURE), report)
+        self.assertIn("podgen render --fixture --engine higgs", report)
         self.assertIn("--first-render-ok", report)
+
+    def test_the_fixture_flag_renders_the_packaged_sample(self):
+        # A non-editable install has no source tree to name, so --fixture is the first render.
+        self.assertEqual(self._run(None, "kokoro"), 0)
+        self.assertEqual(self._log()["first_render_gate"], "fixture")
 
 
 def write_turn(path: Path, frames: bytes, rate=24000, channels=1, width=2):

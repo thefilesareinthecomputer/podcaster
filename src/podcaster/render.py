@@ -336,7 +336,7 @@ def fixture_gate(
         f"fixture-first gate: no successful render recorded for {engine_name}; "
         f"no marker at {marker}\n"
         f"a first full-length render on an unproven engine can exhaust memory and lock the machine\n"
-        f"render the fixture first: podgen render --script {FIXTURE} --engine {engine_name}\n"
+        f"render the fixture first: podgen render --fixture --engine {engine_name}\n"
         f"or pass --first-render-ok to take the risk deliberately"
     )
     return False, report
@@ -407,7 +407,13 @@ def main(argv: list[str] | None = None) -> int:
 
 def run(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--script", required=True, type=Path)
+    which = ap.add_mutually_exclusive_group(required=True)
+    which.add_argument("--script", type=Path, help="the script to render")
+    which.add_argument(
+        "--fixture",
+        action="store_true",
+        help="render the sample script that ships in the package; every engine's first render",
+    )
     ap.add_argument("--engine", default=None, help="apple | kokoro | higgs (default from config.toml)")
     ap.add_argument("--show", default=None, type=Path, help="show folder holding config.toml, prompts/, voices/, out/ (default: $PODGEN_SHOW, else ~/podcasts/default)")
     ap.add_argument("--config", default=None, type=Path, help="config file (default <show>/config.toml)")
@@ -442,6 +448,8 @@ def run(argv: list[str] | None = None) -> int:
         help="render even if the structure gate fails (the bypass is recorded in the log)",
     )
     args = ap.parse_args(argv)
+    if args.fixture:
+        args.script = FIXTURE
 
     try:
         cfg = load_config(args.config or paths.show_config(args.show))

@@ -15,6 +15,7 @@ dist/
 in/
 out/
 scripts/
+!.github/scripts/
 voices/*.wav
 
 # Audio anywhere

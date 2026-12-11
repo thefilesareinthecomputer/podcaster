@@ -1,5 +1,10 @@
 name: ci
 
+# Every pull request into main is a release. The version job makes the PR raise the version
+# in pyproject.toml; after the merge, the release job tags v<version> and publishes the wheel
+# and sdist once the tests pass. Install a release with:
+#   uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v<version>
+
 on:
   push:
     branches: [main, develop]
@@ -11,7 +16,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Never cancel a run on main: it may be partway through publishing a release.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   test:
@@ -33,3 +39,74 @@ jobs:
 
       - name: Test
         run: uv run python -m unittest discover -s tests -v
+
+  version:
+    # Dependabot cannot raise the version, so its PRs are exempt; a dependabot merge ships in
+    # the next release, and the release job says so on main.
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.base_ref == 'main' &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: The version is higher than main's
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git show "origin/${BASE_REF}:pyproject.toml" > "$RUNNER_TEMP/base-pyproject.toml"
+          python3 .github/scripts/version_bump.py check "$RUNNER_TEMP/base-pyproject.toml" pyproject.toml
+
+  release:
+    needs: test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      - name: Decide
+        id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          version="$(python3 .github/scripts/version_bump.py show pyproject.toml)"
+          tag="v${version}"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+          if ! git rev-parse -q --verify "refs/tags/${tag}" > /dev/null; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          author="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}/pulls" --jq '.[0].user.login // ""')"
+          if [ "${author}" = "dependabot[bot]" ]; then
+            echo "::notice::${tag} is already released; this dependabot merge ships in the next release"
+            echo "release=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "::error::${tag} is already released and this push did not raise the version. Open a PR that runs uv version --bump patch."
+          exit 1
+
+      - name: Build
+        if: steps.decide.outputs.release == 'true'
+        run: uv build
+
+      - name: Publish
+        if: steps.decide.outputs.release == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.decide.outputs.tag }}
+          SHA: ${{ github.sha }}
+        run: gh release create "${TAG}" dist/* --target "${SHA}" --title "${TAG}" --generate-notes

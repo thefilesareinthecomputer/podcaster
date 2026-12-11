@@ -25,6 +25,11 @@ layer. No subject names, personal references, voice ids or prompt text in code.
 
 - Python 3.12 via uv, project-local `.venv`.
   `uv sync`, then `uv run python -m unittest discover -s tests -v`.
+- Users install a tagged release with a regular `uv tool install git+...@v<version>`, never an
+  editable install, so nothing at run time may depend on the source tree.
+- Every pull request into `main` is a release: raise the version with `uv version --bump`
+  (CI's `version` job refuses a PR that doesn't); CI's `release` job tags `v<version>` and
+  publishes the wheel after the merge. Dependabot PRs are exempt.
 - Tests never download a model, render audio, or touch `~/podcasts` or `~/.podcaster`.
   `tests/support.py` points the run at a temporary show and marker folder;
   any test that drives a `main()` imports it.

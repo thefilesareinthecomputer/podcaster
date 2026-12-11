@@ -3,6 +3,7 @@
 
     podgen write --source notes/ --episode A     # print what to write and where, then stop
     podgen render --script ~/podcasts/default/scripts/2026-09-17-A.md --engine apple
+    podgen render --fixture --engine kokoro      # the bundled sample, an engine's first render
     podgen run --source notes/ --episode A       # locate the script, gate it, render it
     podgen init ~/podcasts/history               # scaffold a show folder from the template
     podgen shows ~/podcasts                      # list show folders under a parent
@@ -25,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+from importlib.metadata import version
 from pathlib import Path
 
 from podcaster import pipeline, render
@@ -47,6 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
+    ap.add_argument("--version", action="version", version=f"podgen {version('podcaster')}")
     sub = ap.add_subparsers(dest="command", metavar="{write,render,run,init,shows}")
     for name, help_text in PASS_THROUGH.items():
         # add_help=False and no arguments of its own: everything after the subcommand is
