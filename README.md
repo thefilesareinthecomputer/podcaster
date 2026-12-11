@@ -41,18 +41,19 @@ You need:
 - [uv](https://docs.astral.sh/uv/). Install it with `brew install uv`. It installs Python 3.12 if you don't have it.
 - `ffmpeg`, for mp3 output and for the macOS voices. Install it with `brew install ffmpeg`.
 
-Then run:
+Then install a release. Every release is tagged `v<version>` on the [releases page](https://github.com/thefilesareinthecomputer/podcaster/releases):
 
 ```bash
-git clone https://github.com/thefilesareinthecomputer/podcaster.git
-cd podcaster
-uv tool install -e .
+uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.3.0
+podgen --version
 ```
 
-Check it with a first render of the bundled sample script:
+podgen runs from uv's tool folder and needs no clone of this repo.
+
+Check it with a first render of the sample script that ships with podgen:
 
 ```bash
-podgen render --script src/podcaster/fixtures/short.md --engine kokoro
+podgen render --fixture --engine kokoro
 ```
 
 1. The first run creates your default show at `~/podcasts/default`. See [Shows](#shows).
@@ -63,14 +64,13 @@ Each engine renders only this sample until it has finished one render on your Ma
 
 ## Updating
 
-From the `podcaster` folder you cloned, run:
+Install the newer release over the old one:
 
 ```bash
-git pull
-uv tool install -e . --reinstall
+uv tool install --reinstall git+https://github.com/thefilesareinthecomputer/podcaster@v<version>
 ```
 
-`git pull` brings in the new code, which the editable install uses right away. The reinstall picks up any changed dependencies. Your shows are outside the repo, so an update never touches them.
+Your shows are outside the install, so an update never touches them.
 
 ## Your first episode
 
@@ -233,7 +233,7 @@ Only one `podgen` run uses the machine at a time; a second one exits with code 1
 
 ### Local writer (experimental)
 
-`uv tool install -e '.[mlx_lm]' --reinstall` adds `mlx_lm`, which writes the script on your Mac with a 4-bit model. Select it with `--writer mlx_lm`. It needs a 24 GB Mac with about 19 GB free, and its scripts are not yet good enough to replace writing them yourself.
+`uv tool install --reinstall 'podcaster[mlx_lm] @ git+https://github.com/thefilesareinthecomputer/podcaster@v<version>'` adds `mlx_lm`, which writes the script on your Mac with a 4-bit model. Select it with `--writer mlx_lm`. It needs a 24 GB Mac with about 19 GB free, and its scripts are not yet good enough to replace writing them yourself.
 
 ### Development
 
@@ -241,6 +241,8 @@ Only one `podgen` run uses the machine at a time; a second one exits with code 1
 uv sync
 uv run python -m unittest discover -s tests -v
 ```
+
+Every pull request into `main` is a release. Raise the version in the PR with `uv version --bump patch` (or `minor`, `major`), which updates `pyproject.toml` and `uv.lock` together; CI refuses a PR that doesn't. After the merge and a passing test run, CI tags `v<version>` and publishes the wheel to the releases page. Dependabot PRs are exempt and ship in the next release.
 
 The tests never download a model, render audio, or touch `~/podcasts` or `~/.podcaster`. The code is in `src/podcaster/`: `cli.py` is the command, `pipeline.py` writes, `render.py` gates and renders, and `paths.py` decides where everything lives. Engines, writers and modes each have a registry folder, and `template/` is what `podgen init` copies.
 
