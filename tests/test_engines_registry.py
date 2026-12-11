@@ -1,8 +1,10 @@
 import sys
 import unittest
+from pathlib import Path
+from unittest import mock
 
 from podcaster import engines
-from podcaster.engines import higgs
+from podcaster.engines import apple, higgs
 
 
 class Registry(unittest.TestCase):
@@ -25,6 +27,26 @@ class Registry(unittest.TestCase):
     def test_registry_does_not_import_mlx(self):
         self.assertNotIn("mlx_audio", sys.modules)
         self.assertNotIn("mlx", sys.modules)
+
+
+class Unavailable(unittest.TestCase):
+    """A machine that cannot run an engine refuses with the reason, never a traceback."""
+
+    def test_mlx_without_a_metal_device_is_engine_unavailable(self):
+        # The ImportError mlx raises under a sandbox that denies IOKit, measured 2026-12-11.
+        no_metal = ImportError("[metal::load_device] No Metal device available.")
+        with mock.patch.object(engines.guard, "cap_mlx_memory", side_effect=no_metal):
+            with self.assertRaises(engines.EngineUnavailable) as ctx:
+                engines.mlx_load_model("kokoro")
+        self.assertIn("kokoro", str(ctx.exception))
+        self.assertIn("No Metal device", str(ctx.exception))
+
+    def test_apple_without_ffmpeg_names_the_tool_and_the_fix(self):
+        with mock.patch.object(apple.shutil, "which", side_effect=lambda t: None if t == "ffmpeg" else "/usr/bin/say"):
+            with self.assertRaises(engines.EngineUnavailable) as ctx:
+                apple.render_turn("hello", "Zoe", Path("unused.wav"), 24000)
+        self.assertIn("ffmpeg", str(ctx.exception))
+        self.assertIn("brew install ffmpeg", str(ctx.exception))
 
 
 class HiggsChunking(unittest.TestCase):
