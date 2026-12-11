@@ -123,10 +123,10 @@ class RenderCase(unittest.TestCase):
         path.write_text(text, encoding="utf-8")
         return path
 
-    def _run(self, script, extra=()):
+    def _run(self, script, extra=(), engine=None):
         with (
             mock.patch.object(render, "free_memory_bytes", return_value=512 * render.GIB),
-            mock.patch.object(engines, "load", return_value=WritingEngine()),
+            mock.patch.object(engines, "load", return_value=engine or WritingEngine()),
             mock.patch.object(render, "slop_gate", return_value=(True, "skipped")),
             mock.patch.object(render, "to_mp3", return_value=None),
             mock.patch.object(render, "FIRST_RENDER_DIR", self.markers),
@@ -405,6 +405,33 @@ class RenderLog(RenderCase):
         log = self._log()
         for gate in ("structure_gate", "slop_gate", "rubric_gate", "grounding_gate", "first_render_gate"):
             self.assertIn(gate, log, gate)
+
+
+class NoMetalEngine(WritingEngine):
+    """An engine whose first turn finds no Metal device, as kokoro does under a sandbox."""
+
+    def render_turn(self, *args, **kwargs):
+        raise engines.EngineUnavailable("kokoro needs mlx with a Metal device and it could not load here")
+
+
+class EngineFailsAtFirstTurn(RenderCase):
+    def test_it_exits_2_naming_the_reason_and_leaves_nothing(self):
+        before = (self.markers / self.ENGINE).read_text()
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            code = self._run(FIXTURE, engine=NoMetalEngine())
+        self.assertEqual(code, 2)
+        self.assertIn("engine unavailable: kokoro needs mlx with a Metal device", err.getvalue())
+        self._assert_nothing_written()
+        self.assertEqual((self.markers / self.ENGINE).read_text(), before)
+
+
+class Mp3Step(unittest.TestCase):
+    def test_without_ffmpeg_it_says_the_wav_is_the_deliverable(self):
+        err = io.StringIO()
+        with mock.patch.object(render.shutil, "which", return_value=None), contextlib.redirect_stderr(err):
+            self.assertIsNone(render.to_mp3(Path("a.wav"), Path("a.mp3"), "96k"))
+        self.assertIn("mp3 skipped: ffmpeg is not on PATH", err.getvalue())
 
 
 if __name__ == "__main__":

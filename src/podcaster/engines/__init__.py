@@ -44,6 +44,21 @@ ENGINES: dict[str, EngineSpec] = {
 }
 
 
+def mlx_load_model(engine: str):
+    """Cap mlx memory and return mlx-audio's load_model, or raise EngineUnavailable naming why.
+
+    mlx needs a Metal device. Under a sandbox that denies IOKit, or in a headless or
+    virtualized session, importing it raises ImportError ("No Metal device available"). That
+    is this machine being unable to run the engine, so it is exit 2 with the reason, not a
+    traceback."""
+    try:
+        guard.cap_mlx_memory()
+        from mlx_audio.tts.utils import load_model
+    except ImportError as e:
+        raise EngineUnavailable(f"{engine} needs mlx with a Metal device and it could not load here: {e}") from e
+    return load_model
+
+
 def machine_memory_gb() -> int:
     out = subprocess.run([guard.SYSCTL, "-n", "hw.memsize"], capture_output=True, text=True, check=True)
     return int(out.stdout.strip()) // (1024**3)
