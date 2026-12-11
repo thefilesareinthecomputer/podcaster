@@ -158,7 +158,10 @@ Give each project its own show with `--show` or `$PODGEN_SHOW`. Any other exit c
 - **`command not found: podgen`.** Run `uv tool update-shell`, which adds uv's tool folder to the PATH in your shell's startup file, then open a new terminal window.
 - **Exit code 9, "no successful render recorded".** That engine hasn't rendered on this Mac yet. Run the command the message prints, which renders the sample script, then try again.
 - **Exit code 8: free memory is too low.** Close some apps, or use a lighter engine with `--engine apple`.
-- **Exit code 2, engine unavailable.** Your Mac has less memory than the engine needs. Higgs needs a 24 GB Mac.
+- **Exit code 2, engine unavailable.** The message says which of these it is:
+  - Your Mac has less memory than the engine needs. Higgs needs a 24 GB Mac.
+  - Kokoro and Higgs found no Metal device. This happens in a sandbox that blocks the GPU, or in a headless or virtual session. Use `--engine apple`, or run outside the sandbox.
+  - The apple engine cannot find `say` or `ffmpeg` on PATH.
 - **The macOS voices fail.** The default voices, "Evan (Enhanced)" and "Zoe (Premium)", need downloading first: **System Settings > Accessibility > Spoken Content > System Voice > Manage Voices**. Or set `apple_voice` in your show's `voices/voices.toml`.
 - **No mp3, and the log shows `"mp3": null`.** `ffmpeg` is missing. Install it with `brew install ffmpeg`.
 - **Exit code 1, "bad config", with `--show`.** That show doesn't exist yet. Run `podgen init` on the folder first.

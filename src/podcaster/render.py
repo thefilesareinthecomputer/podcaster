@@ -387,7 +387,9 @@ def slop_gate(script: Path, words: int, checker: Path = SLOP_CHECK) -> tuple[boo
 
 
 def to_mp3(wav: Path, mp3: Path, bitrate: str) -> Path | None:
+    """Encode `wav` to mp3. Without ffmpeg the wav is the deliverable, which the README documents."""
     if shutil.which("ffmpeg") is None:
+        print("mp3 skipped: ffmpeg is not on PATH, so the wav is the deliverable; brew install ffmpeg", file=sys.stderr)
         return None
     subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav), "-b:a", bitrate, str(mp3)], check=True)
     return mp3
@@ -631,16 +633,24 @@ def run(argv: list[str] | None = None) -> int:
         engine = loaded[this_engine_name]
         voice = engine.voice_for(speaker_cfg)
         wav = turn_dir / f"{i:04d}-{turn.speaker}.wav"
-        engine.render_turn(
-            turn.text,
-            voice,
-            wav,
-            rcfg["sample_rate"],
-            speed=speaker_cfg.get("speed", 1.0),
-            rate_wpm=rcfg.get("apple_rate_wpm", 175),
-            model_id=rcfg.get(f"{this_engine_name}_model"),
-            speaker=speaker_cfg,
-        )
+        try:
+            engine.render_turn(
+                turn.text,
+                voice,
+                wav,
+                rcfg["sample_rate"],
+                speed=speaker_cfg.get("speed", 1.0),
+                rate_wpm=rcfg.get("apple_rate_wpm", 175),
+                model_id=rcfg.get(f"{this_engine_name}_model"),
+                speaker=speaker_cfg,
+            )
+        except engines.EngineUnavailable as e:
+            # Raised when the engine first touches what it needs (a Metal device, `say`,
+            # ffmpeg), so turn 1 at the latest. Nothing partial is left behind and no
+            # first-render marker is written.
+            print(f"engine unavailable: {e}", file=sys.stderr)
+            shutil.rmtree(turn_dir, ignore_errors=True)
+            return 2
         turn_wavs.append(wav)
         print(f"  turn {i}/{len(turns)} {turn.speaker} {voice}", file=sys.stderr)
     render_s = time.perf_counter() - t0

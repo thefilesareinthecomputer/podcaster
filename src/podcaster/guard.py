@@ -93,11 +93,13 @@ def require_free_memory(needed_gb: float, what: str, free_gb: float | None = Non
 
 
 def cap_mlx_memory(fraction: float = MLX_MEMORY_FRACTION) -> int:
-    """Cap mlx allocations at a share of physical memory. Returns the cap in bytes. No-op without mlx."""
-    try:
-        import mlx.core as mx
-    except ImportError:
-        return 0
+    """Cap mlx allocations at a share of physical memory. Returns the cap in bytes.
+
+    Raises ImportError when mlx cannot load, which includes a machine or sandbox with no Metal
+    device. It used to return quietly, which let a model load go ahead uncapped or fail later
+    with a traceback; callers map the error to a refusal that names the reason."""
+    import mlx.core as mx
+
     total = int(subprocess.run([SYSCTL, "-n", "hw.memsize"], capture_output=True, text=True, check=True).stdout)
     cap = int(total * fraction)
     mx.set_memory_limit(cap)
@@ -107,9 +109,7 @@ def cap_mlx_memory(fraction: float = MLX_MEMORY_FRACTION) -> int:
 
 
 def release_mlx_cache() -> None:
-    """Return freed Metal buffers to the system. Call between renders; no-op without mlx."""
-    try:
-        import mlx.core as mx
-    except ImportError:
-        return
+    """Return freed Metal buffers to the system. Call between renders, after mlx has loaded."""
+    import mlx.core as mx
+
     mx.clear_cache()

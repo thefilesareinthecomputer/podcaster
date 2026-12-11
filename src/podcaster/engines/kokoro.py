@@ -5,7 +5,8 @@ from __future__ import annotations
 import wave
 from pathlib import Path
 
-from podcaster.guard import cap_mlx_memory, release_mlx_cache
+from podcaster.engines import mlx_load_model
+from podcaster.guard import release_mlx_cache
 
 _MODEL = None
 _MODEL_ID = None
@@ -14,10 +15,7 @@ _MODEL_ID = None
 def _model(model_id: str):
     global _MODEL, _MODEL_ID
     if _MODEL is None or _MODEL_ID != model_id:
-        from mlx_audio.tts.utils import load_model
-
-        cap_mlx_memory()
-        _MODEL = load_model(model_id)
+        _MODEL = mlx_load_model("kokoro")(model_id)
         _MODEL_ID = model_id
     return _MODEL
 
