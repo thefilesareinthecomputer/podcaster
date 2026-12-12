@@ -6,6 +6,10 @@ the release PR into `main` turns that heading into the version.
 ## Unreleased
 
 - `develop` is now the default branch; `main` takes changes only by a release PR from it.
+- Adopted the uv tools SOP: `develop` carries a dev version (now `0.5.0.dev1`), CI pins uv
+  0.13.13, `constraints.txt` is exported with `--no-dev`, and the clone install lane installs a
+  tag straight out of the clone without a checkout.
+- podgen refuses at startup with exit 17 on anything but macOS on Apple Silicon.
 - CHANGELOG.md added; `.kg/`, `.claude/inbox/` and local settings files are gitignored.
 - Security: `--fetch` refuses every address that is not publicly routable. The old list of
   private ranges let `0.0.0.0`, IPv4-mapped IPv6 loopback (`::ffff:127.0.0.1`) and carrier
