@@ -13,7 +13,9 @@ render engine are never resident together on this machine.
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -21,6 +23,7 @@ import time
 from typing import Callable
 
 from podcaster import guard
+from podcaster.engines import OFFLINE_ENV
 from podcaster.guard import cap_mlx_memory
 from podcaster.script_format import OUTLINE
 from podcaster.writers import Brief, WriterUnavailable
@@ -198,10 +201,16 @@ def generate_script(brief: Brief, source_text: str, word_budget: int, model_id: 
     reclaims the model's memory before the render starts. Running it directly is supported
     and is what a memory measurement should do.
     """
+    # The writer never downloads: like a render, it loads from the local cache only, and
+    # `podgen download --writer mlx_lm` fills it. Set before mlx_lm imports huggingface_hub.
+    os.environ.update(OFFLINE_ENV)
     try:
+        from huggingface_hub.errors import LocalEntryNotFoundError
         from mlx_lm import load
     except ImportError as e:
-        raise WriterUnavailable("mlx-lm is not installed: uv sync --extra mlx_lm") from e
+        raise WriterUnavailable(
+            "mlx-lm is not installed; reinstall podgen with the mlx_lm extra (see the README's Local writer section)"
+        ) from e
 
     t0 = time.time()
     cap_mlx_memory()
@@ -209,7 +218,13 @@ def generate_script(brief: Brief, source_text: str, word_budget: int, model_id: 
     # which runs tokenizer code straight from the model repo at load time. Pass it explicitly
     # off: a model whose tokenizer needs executable code is one to decide on deliberately,
     # not one to execute because a config named it.
-    model, tokenizer = load(model_id, tokenizer_config={"trust_remote_code": False})
+    try:
+        model, tokenizer = load(model_id, tokenizer_config={"trust_remote_code": False})
+    except LocalEntryNotFoundError as e:
+        raise WriterUnavailable(
+            f"{model_id} is not in the local Hugging Face cache; writers never download. "
+            "Run: podgen download --writer mlx_lm"
+        ) from e
     print(f"mlx_lm: loaded {model_id} in {time.time() - t0:.1f}s", file=sys.stderr)
 
     shared = brief.shared()
@@ -302,9 +317,11 @@ def _main() -> int:
         )
         return 1
     try:
-        script = generate_script(
-            brief, payload["source_text"], payload["word_budget"], payload["model_id"], payload["options"]
-        )
+        # This process's stdout is the script; anything mlx-lm prints goes to stderr instead.
+        with contextlib.redirect_stdout(sys.stderr):
+            script = generate_script(
+                brief, payload["source_text"], payload["word_budget"], payload["model_id"], payload["options"]
+            )
     except WriterUnavailable as e:
         print(f"mlx_lm: {e}", file=sys.stderr)
         return 1

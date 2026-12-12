@@ -30,18 +30,21 @@ class Dispatch(unittest.TestCase):
     def test_run_dispatches_to_the_pipeline(self):
         with mock.patch.object(pipeline, "main", return_value=0) as m:
             code = cli.main(["run", "--episode", "A"])
-        m.assert_called_once_with(["--episode", "A"])
+        m.assert_called_once_with(["--episode", "A"], prog="podgen run")
         self.assertEqual(code, 0)
 
     def test_write_adds_write_only(self):
         with mock.patch.object(pipeline, "main", return_value=5) as m:
             code = cli.main(["write", "--episode", "A"])
-        m.assert_called_once_with(["--episode", "A", "--write-only"])
+        m.assert_called_once_with(["--episode", "A", "--write-only"], prog="podgen write")
         self.assertEqual(code, 5)
 
-    def test_no_subcommand_exits_2(self):
-        with mock.patch("sys.stdout"):
+    def test_no_subcommand_exits_2_with_the_commands_on_stderr(self):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             self.assertEqual(cli.main([]), 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn("download", err.getvalue())
 
     def test_version_prints_the_version_pyproject_declares(self):
         # pyproject.toml is the one place the version is set; the release tag is read from it.

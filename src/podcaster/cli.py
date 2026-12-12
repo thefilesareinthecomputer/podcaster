@@ -1,42 +1,53 @@
 #!/usr/bin/env python3
-"""The podgen command: one entry point for writing, rendering, the combined run, and shows.
+"""podgen: a local two-host podcast generator for Apple Silicon Macs (ffmpeg for mp3).
 
-    podgen write --source notes/ --episode A     # print what to write and where, then stop
-    podgen render --script ~/podcasts/default/scripts/2026-09-17-A.md --engine apple
-    podgen render --fixture --engine kokoro      # the bundled sample, an engine's first render
-    podgen run --source notes/ --episode A       # locate the script, gate it, render it
-    podgen init ~/podcasts/history               # scaffold a show folder from the template
-    podgen shows ~/podcasts                      # list show folders under a parent
+It turns your source files into a brief: the instructions, word budget and source text for a
+dialogue script whose lines start [S1] or [S2]. You or an agent write the script; podgen
+checks it with gates (structure, formulaic prose, a rubric, facts against the sources) and
+renders it to wav and mp3 with local voices. `podgen write` exits 5 until the script exists:
+that is the normal first result, not an error.
 
-A show is a folder holding config.toml, in/, prompts/, voices/, scripts/ and out/. Paths
-inside a show's config resolve against that folder, so one install drives many podcasts.
-Without --show the show is $PODGEN_SHOW, else ~/podcasts/default, created on first use.
-
-write, render and run take the flags of the command they wrap; `podgen render --help` prints
-render's own help.
-
-Exit codes: 0 ok, 1 bad script or bad config, 2 engine unavailable on this machine, 3 slop
-gate failed, 4 no usable source, 5 script missing (write it), 6 rubric gate failed,
-7 grounding gate failed, 8 not enough free memory for this render, 9 this engine has no
-recorded successful render yet, 10 the mode cannot run, 11 another run holds the machine
-lock, 12 structure gate failed.
+A show is a folder holding config.toml, in/, prompts/, voices/, scripts/ and out/. Without
+--show the show is $PODGEN_SHOW, else ~/podcasts/default, created on first use; make any
+other with `podgen init`. Each command takes its own flags: `podgen <command> --help`.
 """
 
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from importlib.metadata import version
 from pathlib import Path
 
-from podcaster import pipeline, render
-from podcaster.paths import PROMPT_FILES, init_show  # noqa: F401  (part of the CLI's surface)
+from podcaster import download, exits, info, pipeline, render
+from podcaster.paths import PROMPT_FILES, init_plan, init_show  # noqa: F401  (part of the CLI's surface)
 
+# Commands whose flags belong to the module that runs them. Each is handed everything after
+# its name, --help included, so `podgen render --help` is render's own help, never a copy.
 PASS_THROUGH = {
-    "write": "print the brief, the sources, the target path and the word budget, then stop",
-    "render": "render a script you already have to wav and mp3",
-    "run": "locate the day's script, gate it and render it in one command",
+    "write": "print the brief, sources, word budget and target path for a script; exit 5 until it exists (reads)",
+    "check": "run the four script gates on a script; no model, no lock (reads)",
+    "render": "gate a script and render it to wav and mp3 (writes <show>/out)",
+    "run": "find the day's script, gate it and render it in one command (writes <show>/out)",
+    "download": "fetch the models the show's engines use; the only model network step (writes the HF cache)",
+    "info": "show the settings in effect, where each came from, and which models are downloaded (reads)",
 }
+
+EXAMPLES = """examples:
+  podgen download                                   # once, online: the show's engine models (kokoro, ~390 MB, for a new show)
+  podgen render --fixture                           # once per engine: the bundled sample unlocks full scripts
+  podgen write --source ~/notes/project --episode A # the brief; write the script it names
+  podgen check --script <the script it named>       # the gates alone
+  podgen run --source ~/notes/project --episode A   # gate and render
+  podgen init ~/podcasts/history                    # a new show from the template
+
+environment:
+  PODGEN_SHOW   the show folder when --show is not given (default ~/podcasts/default)
+  PODGEN_HOME   podgen's own state: the machine lock and first-render markers (default ~/.podcaster)
+  PODGEN_DEBUG  set to 1 to print the traceback of an unexpected fault
+  HF_HOME       the Hugging Face cache that `download` fills and renders read
+"""
 
 
 def list_shows(parent: Path) -> list[Path]:
@@ -47,44 +58,137 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="podgen",
         description=__doc__,
+        epilog=f"{EXAMPLES}\n{exits.help_table()}",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument("--version", action="version", version=f"podgen {version('podcaster')}")
-    sub = ap.add_subparsers(dest="command", metavar="{write,render,run,init,shows}")
+    names = [*PASS_THROUGH, "init", "shows"]
+    sub = ap.add_subparsers(dest="command", metavar="{" + ",".join(names) + "}", title="commands")
     for name, help_text in PASS_THROUGH.items():
-        # add_help=False and no arguments of its own: everything after the subcommand is
-        # handed to the wrapped command untouched, including --help, so `podgen render --help`
-        # prints render's own help rather than a copy of its flags maintained here.
         sub.add_parser(name, help=help_text, add_help=False)
-    init = sub.add_parser("init", help="scaffold a show folder")
+    init = sub.add_parser(
+        "init",
+        help="scaffold a show folder from the template; never overwrites (writes)",
+        description=(
+            "Create a show folder from the packaged template: config.toml, voices/voices.toml, "
+            "prompts/ (rules, one persona per host, one brief per mode) and empty in/, scripts/ and out/. "
+            "Existing files are never overwritten. Next, edit config.toml, the voices and the prompts "
+            "to make the show your own."
+        ),
+        epilog=(
+            "examples:\n  podgen init ~/podcasts/history\n  podgen init ~/podcasts/history --dry-run\n\n"
+            "stdout: each path created, one per line, or with --dry-run `would create <path>` lines.\n\n"
+            + exits.help_table("init")
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     init.add_argument("folder", type=Path, help="the show folder to create")
-    shows = sub.add_parser("shows", help="list show folders under a parent")
+    init.add_argument("-n", "--dry-run", action="store_true", help="list what would be created; create nothing")
+    shows = sub.add_parser(
+        "shows",
+        help="list show folders (folders holding config.toml) under a parent (reads)",
+        description="List the show folders directly under a parent folder, one path per line.",
+        epilog=(
+            "examples:\n  podgen shows ~/podcasts\n  podgen shows\n\n"
+            "stdout: one show folder per line; none found is exit 0 with a note on stderr.\n\n"
+            + exits.help_table("shows")
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     shows.add_argument("parent", type=Path, nargs="?", default=None, help="default: the current folder")
     return ap
 
 
-def main(argv: list[str] | None = None) -> int:
+def dispatch(argv: list[str] | None) -> int:
     ap = build_parser()
     args, rest = ap.parse_known_args(argv)
     if not args.command:
-        ap.print_help()
-        return 2
+        if rest:
+            ap.error(f"unrecognized arguments: {' '.join(rest)}")
+        ap.print_help(sys.stderr)
+        print("\npodgen: name a command", file=sys.stderr)
+        return exits.USAGE
+    if args.command == "write":
+        return pipeline.main(rest + ["--write-only"], prog="podgen write")
+    if args.command == "run":
+        return pipeline.main(rest, prog="podgen run")
     if args.command == "render":
         return render.main(rest)
-    if args.command == "write":
-        return pipeline.main(rest + ["--write-only"])
-    if args.command == "run":
-        return pipeline.main(rest)
+    if args.command == "check":
+        return render.check_main(rest)
+    if args.command == "download":
+        return download.main(rest)
+    if args.command == "info":
+        return info.main(rest)
     if rest:
         ap.error(f"unrecognized arguments: {' '.join(rest)}")
     if args.command == "init":
-        for line in init_show(args.folder.expanduser()):
-            print(line)
-        return 0
-    parent = args.parent.expanduser() if args.parent else Path.cwd()
-    for show in list_shows(parent):
+        return init(args.folder.expanduser(), args.dry_run)
+    return shows(args.parent.expanduser() if args.parent else Path.cwd())
+
+
+def init(folder: Path, dry_run: bool) -> int:
+    if dry_run:
+        plan = init_plan(folder)
+        for rel in plan:
+            print(f"would create {folder / rel}")
+        if not plan:
+            print(f"init: {folder} already has every template file; nothing to create", file=sys.stderr)
+        return exits.OK
+    made = init_show(folder)
+    missing = [m.removeprefix("MISSING ") for m in made if m.startswith("MISSING ")]
+    for rel in made:
+        if not rel.startswith("MISSING "):
+            print(folder / rel)
+    if missing:
+        for rel in missing:
+            print(f"init: {folder / rel} is missing and the template has none to copy", file=sys.stderr)
+        return exits.BAD_INPUT
+    if not made:
+        print(f"init: {folder} already has every template file; nothing created", file=sys.stderr)
+    return exits.OK
+
+
+def shows(parent: Path) -> int:
+    if not parent.is_dir():
+        print(f"podgen shows: error: {parent} is not a folder; name the folder that holds your shows", file=sys.stderr)
+        return exits.USAGE
+    found = list_shows(parent)
+    for show in found:
         print(show)
-    return 0
+    if not found:
+        print(f"shows: no show folders under {parent}; make one with podgen init {parent}/<name>", file=sys.stderr)
+    return exits.OK
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run one command, turning the failures nobody planned for into a named exit code."""
+    try:
+        return dispatch(argv)
+    except KeyboardInterrupt:
+        print("podgen: interrupted", file=sys.stderr)
+        return exits.INTERRUPTED
+    except BrokenPipeError:
+        # The reader of stdout went away (podgen ... | head). Say nothing more on stdout.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        return exits.PIPE
+    except PermissionError as e:
+        where = e.filename or "a path"
+        print(
+            f"podgen: permission denied on {where} ({e.strerror or e}); a sandbox or file permissions "
+            "refused it. Grant access, or point --show, --out or PODGEN_HOME at a folder this run may use",
+            file=sys.stderr,
+        )
+        return exits.DENIED
+    except Exception as e:  # noqa: BLE001 - the last line of defense: named, coded, traceback on request
+        if os.environ.get("PODGEN_DEBUG"):
+            raise
+        print(
+            f"podgen: unexpected error: {type(e).__name__}: {e}. Nothing after this point ran. "
+            "Set PODGEN_DEBUG=1 for the traceback, and report it",
+            file=sys.stderr,
+        )
+        return exits.FAULT
 
 
 if __name__ == "__main__":

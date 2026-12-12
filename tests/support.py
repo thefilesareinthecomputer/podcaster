@@ -16,14 +16,21 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
-from podcaster import paths, render
+_tmp = Path(tempfile.mkdtemp(prefix="podgen-test-"))
+atexit.register(shutil.rmtree, _tmp, ignore_errors=True)
+
+# Before podcaster is imported: paths.py reads PODGEN_HOME once, so the lock and the markers
+# of a run that imports this module first land in the temporary folder.
+os.environ["PODGEN_HOME"] = str(_tmp / "home")
+
+from podcaster import guard, paths, render  # noqa: E402
 
 TEMPLATE = paths.TEMPLATE
 FIXTURE = paths.FIXTURE
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 
-_tmp = Path(tempfile.mkdtemp(prefix="podgen-test-"))
-atexit.register(shutil.rmtree, _tmp, ignore_errors=True)
+# Whichever module imported podcaster first, the lock never lands in the real home.
+guard.LOCK_FILE = _tmp / "home" / "podgen.lock"
 
 SHOW = _tmp / "show"
 paths.init_show(SHOW)

@@ -415,12 +415,12 @@ class NoMetalEngine(WritingEngine):
 
 
 class EngineFailsAtFirstTurn(RenderCase):
-    def test_it_exits_2_naming_the_reason_and_leaves_nothing(self):
+    def test_it_exits_13_naming_the_reason_and_leaves_nothing(self):
         before = (self.markers / self.ENGINE).read_text()
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             code = self._run(FIXTURE, engine=NoMetalEngine())
-        self.assertEqual(code, 2)
+        self.assertEqual(code, 13)
         self.assertIn("engine unavailable: kokoro needs mlx with a Metal device", err.getvalue())
         self._assert_nothing_written()
         self.assertEqual((self.markers / self.ENGINE).read_text(), before)

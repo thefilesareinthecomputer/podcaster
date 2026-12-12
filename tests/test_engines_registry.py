@@ -35,7 +35,12 @@ class Unavailable(unittest.TestCase):
     def test_mlx_without_a_metal_device_is_engine_unavailable(self):
         # The ImportError mlx raises under a sandbox that denies IOKit, measured 2026-12-11.
         no_metal = ImportError("[metal::load_device] No Metal device available.")
-        with mock.patch.object(engines.guard, "cap_mlx_memory", side_effect=no_metal):
+        # hold_offline is covered in test_cli_contract.Offline; another test may already have
+        # imported huggingface_hub online in this process, which it would rightly refuse.
+        with (
+            mock.patch.object(engines, "hold_offline"),
+            mock.patch.object(engines.guard, "cap_mlx_memory", side_effect=no_metal),
+        ):
             with self.assertRaises(engines.EngineUnavailable) as ctx:
                 engines.mlx_load_model("kokoro")
         self.assertIn("kokoro", str(ctx.exception))
@@ -47,6 +52,16 @@ class Unavailable(unittest.TestCase):
                 apple.render_turn("hello", "Zoe", Path("unused.wav"), 24000)
         self.assertIn("ffmpeg", str(ctx.exception))
         self.assertIn("brew install ffmpeg", str(ctx.exception))
+
+
+class MossStub(unittest.TestCase):
+    def test_the_unbuilt_engine_is_not_offered_and_refuses_naming_its_spec(self):
+        from podcaster.engines import moss_ttsd
+
+        self.assertNotIn("moss_ttsd", engines.ENGINES)
+        with self.assertRaises(engines.EngineUnavailable) as ctx:
+            moss_ttsd.render_turn("hi", "voices/s1.wav", Path("unused.wav"), 24000)
+        self.assertIn("docs/engines/moss-ttsd.md", str(ctx.exception))
 
 
 class HiggsChunking(unittest.TestCase):

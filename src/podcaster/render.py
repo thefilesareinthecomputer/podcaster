@@ -1,18 +1,16 @@
 #!/usr/bin/env python3
-"""Render a two-host script to audio.
+"""Gate a two-host [S1]/[S2] script and render it to wav and mp3 in the show's out/ folder.
 
-    podgen render --script scripts/2026-09-17-A.md --engine apple
-    podgen render --script scripts/2026-09-17-A.md --engine kokoro --copy-to ~/some/folder
-
-Exit codes: 0 ok, 1 bad script or bad config, 2 engine unavailable on this machine,
-3 slop gate failed, 6 rubric gate failed, 7 grounding gate failed, 8 not enough free memory
-for this render, 9 this engine has no recorded successful render yet, 10 the mode cannot run
-(message "mode unavailable:"), 11 another run holds the machine lock, 12 structure gate failed.
+Six checks run first: structure, slop, rubric and grounding on the script, then free memory
+and fixture-first for the engine (an engine renders only the bundled sample, --fixture, until
+it has finished one render on this machine). mp3 needs ffmpeg on PATH; without it the wav is
+the deliverable. Models load from the local cache: fetch them once with `podgen download`.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import shutil
@@ -21,9 +19,10 @@ import sys
 import time
 import tomllib
 import wave
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from podcaster import engines, grounding_check, guard, modes, paths, script_rubric
+from podcaster import engines, exits, grounding_check, guard, modes, paths, script_rubric
 from podcaster.script_format import (
     ScriptError,
     gap_plan,
@@ -47,6 +46,54 @@ PATH_KEYS = (
     ("writer", "s1"),
     ("writer", "s2"),
 )
+
+
+class ConfigError(ValueError):
+    """A show's config.toml or voices.toml that cannot be used. The message names the file and the fix."""
+
+
+# The config keys each command reads without a fallback, checked right after loading so a
+# missing one is "bad config" naming the key, never a KeyError deep inside a run.
+REQUIRED = {
+    "check": (("mode", "default"),),
+    "render": (
+        ("mode", "default"),
+        ("render", "engine_default"),
+        ("render", "sample_rate"),
+        ("render", "mp3_bitrate"),
+        ("episode", "words_per_minute"),
+        ("hosts", "s1"),
+        ("hosts", "s2"),
+    ),
+    "write": (("mode", "default"), ("episode", "default")),
+}
+
+
+def open_config(config: Path | None, show: Path | None, command: str) -> dict | int:
+    """Load the show's config and check the keys `command` needs. Returns the config, or the
+    exit code after printing why: 14 for a path the run may not read, else 1 with the fix."""
+    try:
+        path = config.expanduser() if config else paths.show_config(show)
+        cfg = load_config(path)
+        missing = [f"[{t}] {k}" for t, k in REQUIRED.get(command, ()) if k not in cfg.get(t, {})]
+        if missing:
+            raise ConfigError(
+                f"{path} has no {', '.join(missing)}; the template's config.toml shows each "
+                "(see it with podgen init <a scratch folder>)"
+            )
+        return cfg
+    except PermissionError as e:
+        print(f"podgen: permission denied reading {e.filename} (a sandbox or file permissions refused it)", file=sys.stderr)
+        return exits.DENIED
+    except FileNotFoundError as e:
+        print(
+            f"bad config: no config at {e.filename}; make the show with podgen init {Path(e.filename).parent}",
+            file=sys.stderr,
+        )
+        return exits.BAD_INPUT
+    except (KeyError, OSError, ConfigError) as e:
+        print(f"bad config: {e.args[0] if e.args else e}", file=sys.stderr)
+        return exits.BAD_INPUT
 
 
 def confined(value: str, key: str, *roots: Path) -> str:
@@ -79,9 +126,12 @@ def load_config(path: Path) -> dict:
     Every path key is confined to the root it belongs to, so a config cannot name a file
     outside its own folder. See confined().
     """
-    path = Path(path).resolve()
+    path = Path(path).expanduser().resolve()
     with open(path, "rb") as fh:
-        cfg = tomllib.load(fh)
+        try:
+            cfg = tomllib.load(fh)
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError(f"{path} is not valid TOML: {e}") from e
     root = path.parent
     # A show's own files stay inside the show. Allowing all of home would let a show someone
     # else assembled name ~/.ssh/... as a prompt file and put it into the writer's brief.
@@ -165,7 +215,10 @@ def load_voice_pool(path: Path) -> dict[str, dict]:
     if not path.exists():
         return {}
     with open(path, "rb") as fh:
-        pool = tomllib.load(fh)
+        try:
+            pool = tomllib.load(fh)
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError(f"{path} is not valid TOML: {e}") from e
     for entry in pool.values():
         if "higgs_ref_audio" in entry:
             entry["higgs_ref_audio"] = str(Path("voices") / entry["higgs_ref_audio"])
@@ -240,7 +293,7 @@ def parse_vm_stat(text: str) -> int:
 
 def free_memory_bytes() -> int:
     """Free memory right now, measured with `vm_stat`."""
-    out = subprocess.run([guard.VM_STAT], capture_output=True, text=True, check=True)
+    out = subprocess.run([guard.VM_STAT], capture_output=True, text=True, check=True, timeout=guard.SYSTEM_TOOL_TIMEOUT_S)
     return parse_vm_stat(out.stdout)
 
 
@@ -391,42 +444,82 @@ def to_mp3(wav: Path, mp3: Path, bitrate: str) -> Path | None:
     if shutil.which("ffmpeg") is None:
         print("mp3 skipped: ffmpeg is not on PATH, so the wav is the deliverable; brew install ffmpeg", file=sys.stderr)
         return None
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav), "-b:a", bitrate, str(mp3)], check=True)
+    # An hour of audio encodes in well under a minute; past ten the encoder is stuck.
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav), "-b:a", bitrate, str(mp3)], check=True, timeout=600)
     return mp3
 
 
-def main(argv: list[str] | None = None) -> int:
-    """The render, wrapped in the machine lock: one model-loading process at a time."""
-    try:
-        with guard.single_instance():
-            return run(argv)
-    except guard.Busy as e:
-        print(f"render: {e}", file=sys.stderr)
-        return guard.EXIT_BUSY
+EXAMPLES = """examples:
+  podgen render --fixture --engine kokoro          # an engine's first render
+  podgen render --script ~/podcasts/default/scripts/2026-09-17-A.md
+  podgen render --script ~/podcasts/default/scripts/2026-09-17-A.md --dry-run
+
+stdout is the JSON render log (with --dry-run, the JSON plan); progress and gate reports go
+to stderr. A render never reaches the network: models come from `podgen download`.
+"""
+
+SCRIPT_HELP = "path to the script, absolute or relative to the current folder (podgen write prints it)"
+MODE_HELP = (
+    "the mode whose rubric and grounding gate apply, overriding the script's frontmatter "
+    f"(default: the frontmatter, then config.toml [mode] default). {modes.help_text()}"
+)
+
+ALLOW_FLAGS = {
+    "structure": "--allow-structure-fail",
+    "slop": "--allow-slop",
+    "rubric": "--allow-rubric-fail",
+    "grounding": "--allow-ungrounded",
+}
+GATE_EXITS = {
+    "structure": exits.STRUCTURE,
+    "slop": exits.SLOP,
+    "rubric": exits.RUBRIC,
+    "grounding": exits.GROUNDING,
+}
 
 
-def run(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def add_script_choice(ap: argparse.ArgumentParser, fixture_help: str) -> None:
+    """--script or --fixture, exactly one, shared by render and check."""
     which = ap.add_mutually_exclusive_group(required=True)
-    which.add_argument("--script", type=Path, help="the script to render")
-    which.add_argument(
-        "--fixture",
-        action="store_true",
-        help="render the sample script that ships in the package; every engine's first render",
+    which.add_argument("--script", type=Path, help=SCRIPT_HELP)
+    which.add_argument("--fixture", action="store_true", help=fixture_help)
+
+
+def add_show_choice(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument(
+        "--show",
+        default=None,
+        type=Path,
+        help="show folder holding config.toml, prompts/, voices/, scripts/ and out/ (default: $PODGEN_SHOW, else ~/podcasts/default)",
     )
-    ap.add_argument("--engine", default=None, help="apple | kokoro | higgs (default from config.toml)")
-    ap.add_argument("--show", default=None, type=Path, help="show folder holding config.toml, prompts/, voices/, out/ (default: $PODGEN_SHOW, else ~/podcasts/default)")
     ap.add_argument("--config", default=None, type=Path, help="config file (default <show>/config.toml)")
+
+
+def build_parser(prog: str = "podgen render") -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog=prog,
+        description=__doc__,
+        epilog=f"{EXAMPLES}\n{exits.help_table('render')}",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    add_script_choice(
+        ap,
+        "render the six-turn sample script bundled with podgen; the only script an engine renders until its first render succeeds",
+    )
+    ap.add_argument(
+        "--engine",
+        default=None,
+        choices=list(engines.ENGINES),
+        help="default: config.toml [render] engine_default, or a host's own engine",
+    )
+    add_show_choice(ap)
     ap.add_argument("--out", default=None, type=Path, help="output directory (default <show>/out)")
     ap.add_argument("--copy-to", default=None, type=Path, help="also copy the mp3 (or wav) and its script here")
     ap.add_argument("--keep-turns", action="store_true", help="keep per-turn wavs")
     ap.add_argument("--name", default=None, help="override the output stem (default: date-script-engine-voices-HHMM)")
-    ap.add_argument("--allow-slop", action="store_true", help="render even if the slop gate fails (state the reason in the log)")
-    ap.add_argument(
-        "--mode",
-        default=None,
-        help=f"one of {', '.join(modes.names())}; overrides the script's frontmatter (default: the frontmatter, then config.toml [mode].default)",
-    )
+    ap.add_argument("--allow-slop", action="store_true", help="render even if the slop gate fails, for a verbatim quote (the bypass is recorded in the log)")
+    ap.add_argument("--mode", default=None, choices=modes.names(), help=MODE_HELP)
     ap.add_argument(
         "--allow-rubric-fail",
         action="store_true",
@@ -447,53 +540,95 @@ def run(argv: list[str] | None = None) -> int:
         action="store_true",
         help="render even if the structure gate fails (the bypass is recorded in the log)",
     )
-    args = ap.parse_args(argv)
-    if args.fixture:
-        args.script = FIXTURE
+    ap.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="run every gate and the memory preflight, print the planned files as JSON, render nothing; loads no model and takes no lock",
+    )
+    ap.add_argument("--json", action="store_true", help="accepted for symmetry: stdout is always JSON")
+    return ap
 
+
+def main(argv: list[str] | None = None) -> int:
+    """The render, wrapped in the machine lock: one model-loading process at a time.
+
+    Arguments are parsed before the lock, so --help and a usage error never touch it. A dry
+    run loads no model, so it takes no lock either."""
+    args = build_parser().parse_args(argv)
+    if args.dry_run:
+        return render_args(args)
     try:
-        cfg = load_config(args.config or paths.show_config(args.show))
-    except (KeyError, OSError) as e:
-        print(f"bad config: {e}", file=sys.stderr)
-        return 1
+        with guard.single_instance():
+            return render_args(args)
+    except guard.Busy as e:
+        print(f"render: {e}", file=sys.stderr)
+        return exits.BUSY
+    except guard.Denied as e:
+        print(f"render: {e}", file=sys.stderr)
+        return exits.DENIED
 
-    # One engine per host: --engine wins, else the host's own `engine`, else the default. Each
-    # distinct engine is loaded once, and every one of them clears the registry's memory gate
-    # before any model is imported.
-    engine_name = args.engine or cfg["render"]["engine_default"]
-    host_engine_names = {
-        s: (args.engine or h.get("engine") or engine_name) for s, h in cfg["hosts"].items() if s in ("s1", "s2")
-    }
-    loaded: dict[str, object] = {}
-    try:
-        for name in dict.fromkeys(host_engine_names.values()):
-            loaded[name] = engines.load(name)
-    except engines.EngineUnavailable as e:
-        print(f"engine unavailable: {e}", file=sys.stderr)
-        return 2
-    engine_slug = "+".join(dict.fromkeys(host_engine_names.values()))
 
+def run(argv: list[str] | None = None) -> int:
+    """The render with the machine lock already held by the caller, the pipeline."""
+    return render_args(build_parser().parse_args(argv))
+
+
+@dataclass
+class Gated:
+    """One script read and gated. `code` is 0 when every gate passed or was bypassed."""
+
+    code: int
+    script_bytes: bytes
+    text: str
+    meta: dict
+    turns: list
+    mode_name: str
+    sources: list[Path]
+    results: dict[str, str] = field(default_factory=dict)
+    reports: dict[str, list[str]] = field(default_factory=dict)
+
+
+def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[str, bool]) -> Gated | int:
+    """Read `script` and run the four script gates, printing each report to stderr.
+
+    Returns Gated, or an exit code when the script cannot be gated at all: 1 for a script
+    that does not read or parse, 10 for a mode that cannot run. Every gate runs even after one
+    fails, so one call reports everything wrong; `code` is the exit code of the first failing
+    gate, in the order structure, slop, rubric, grounding. A gate in `allow` that fails is
+    recorded as bypassed and does not set `code`.
+    """
     try:
         # Read once: the parsed turns drive the render, the raw text drives the rubric gate, and
         # the raw bytes are saved beside the audio, so the copy is exactly what was rendered.
-        script_bytes = args.script.read_bytes()
+        script_bytes = script.read_bytes()
         text = script_bytes.decode("utf-8")
         meta, _, _ = strip_frontmatter(text)
         turns = parse_script(text)
         questions = outline(text)
-    except (ScriptError, OSError) as e:
-        print(f"bad script: {e}", file=sys.stderr)
-        return 1
+    except PermissionError as e:
+        print(f"podgen: permission denied reading {script} (a sandbox or file permissions refused it)", file=sys.stderr)
+        return exits.DENIED
+    except FileNotFoundError:
+        print(f"bad script: no file at {script}; podgen write prints the path a script belongs at", file=sys.stderr)
+        return exits.BAD_INPUT
+    except (ScriptError, OSError, UnicodeDecodeError) as e:
+        print(f"bad script: {script}: {e}", file=sys.stderr)
+        return exits.BAD_INPUT
 
     # The mode comes from the script itself, never from the pipeline's memory, so a saved
     # script gates the same way whoever renders it. --mode overrides the frontmatter.
-    mode_name = args.mode or meta.get("mode") or cfg["mode"]["default"]
+    mode_name = mode_override or meta.get("mode") or cfg["mode"]["default"]
     try:
-        # spec(), not load(): the render needs the rubric weights, not the brief.
+        # spec(), not load(): the gates need the rubric weights, not the brief.
         mode_spec = modes.spec(mode_name)
     except modes.ModeUnavailable as e:
         print(f"mode unavailable: {e}", file=sys.stderr)
-        return 10
+        return exits.MODE
+
+    root = Path(cfg["_root"])
+    sources = resolve_source_paths(meta, root)
+    failed: dict[str, list[str]] = {}
 
     # The structure gate: host balance, turn length, the outline, banned artifacts. Config
     # drives every threshold, and the host count comes from the script's own format, so a
@@ -504,30 +639,27 @@ def run(argv: list[str] | None = None) -> int:
     structural = structure_check(turns, questions, dict(cfg.get("gate", {}), hosts=hosts_n))
     for line in structural:
         print(f"structure gate: {line}", file=sys.stderr)
-    if structural and not args.allow_structure_fail:
-        print("structure gate failed; fix the script or pass --allow-structure-fail with a reason", file=sys.stderr)
-        return 12
+    failed["structure"] = [f"structure gate: {line}" for line in structural]
 
-    ok, report = slop_gate(args.script, word_count(turns))
+    ok, report = slop_gate(script, word_count(turns))
     print(report, file=sys.stderr)
-    if not ok and not args.allow_slop:
-        print("slop gate failed; fix the script or pass --allow-slop with a reason", file=sys.stderr)
-        return 3
+    failed["slop"] = [] if ok else report.splitlines()
+    slop_report = report.splitlines()
 
     rubric_findings = script_rubric.check(text, mode_spec.rubric_weights)
-    print(script_rubric.format_report(rubric_findings), file=sys.stderr)
-    if rubric_findings and not args.allow_rubric_fail:
-        print("rubric gate failed; fix the script or pass --allow-rubric-fail with a reason", file=sys.stderr)
-        return 6
+    rubric_report = script_rubric.format_report(rubric_findings)
+    print(rubric_report, file=sys.stderr)
+    failed["rubric"] = rubric_report.splitlines() if rubric_findings else []
 
     # The grounding gate. The mode's strategy decides whether the script's claims are checked
     # at all; the gate never tests a mode name. The sources come from the script's own
     # frontmatter, so a saved script is checked against the same files it was written from.
-    grounding_result = f"skipped (mode {mode_name})"
+    grounding_report: list[str] = []
+    grounding_skipped = None
     grounding_checker = modes.grounding.checker(mode_spec.grounding)
-    sources = resolve_source_paths(meta, Path(cfg["_root"]))
     missing = [s for s in sources if not s.exists()]
     if grounding_checker is None:
+        grounding_skipped = f"skipped (mode {mode_name})"
         # A source this mode does not read is worth saying out loud, and nothing more.
         for source in missing:
             print(f"sources: {source} not found (not needed for mode {mode_name})", file=sys.stderr)
@@ -535,7 +667,7 @@ def run(argv: list[str] | None = None) -> int:
         refusal = None
         # Only a grounded mode opens these files, so the confinement lives here rather than
         # at resolution: a mode that never reads a source has no business refusing one.
-        _, refused = readable_sources(meta, Path(cfg["_root"]))
+        _, refused = readable_sources(meta, root)
         if refused:
             refusal = (
                 f"grounding gate: mode {mode_name} will not open {refused[0]}; "
@@ -573,20 +705,89 @@ def run(argv: list[str] | None = None) -> int:
             except NotImplementedError as e:
                 # A strategy named by a mode but not built: the mode cannot run at all.
                 print(f"grounding gate: {e}", file=sys.stderr)
-                return 10
+                return exits.MODE
             except (SourceError, OSError) as e:
                 refusal = f"grounding gate: {e}"
             else:
-                print(grounding_check.format_report(findings), file=sys.stderr)
+                grounding_report = grounding_check.format_report(findings).splitlines()
+                print("\n".join(grounding_report), file=sys.stderr)
                 if findings:
-                    refusal = "grounding gate failed; fix the script or pass --allow-ungrounded with a reason"
+                    refusal = "grounding gate failed"
         if refusal is not None:
             print(refusal, file=sys.stderr)
-            if not args.allow_ungrounded:
-                return 7
-            grounding_result = "bypassed with --allow-ungrounded"
+            grounding_report.append(refusal)
+        failed["grounding"] = grounding_report if refusal is not None else []
+
+    gated = Gated(0, script_bytes, text, meta, turns, mode_name, sources)
+    gated.reports = {
+        "structure": failed["structure"],
+        "slop": slop_report,
+        "rubric": rubric_report.splitlines(),
+        "grounding": grounding_report,
+    }
+    for gate in GATE_EXITS:
+        if gate == "grounding" and grounding_skipped:
+            gated.results[gate] = grounding_skipped
+        elif not failed.get(gate):
+            gated.results[gate] = "passed"
+        elif allow.get(gate):
+            gated.results[gate] = f"bypassed with {ALLOW_FLAGS[gate]}"
         else:
-            grounding_result = "passed"
+            gated.results[gate] = "failed"
+            print(f"{gate} gate failed; fix the script or pass {ALLOW_FLAGS[gate]} with a reason", file=sys.stderr)
+            gated.code = gated.code or GATE_EXITS[gate]
+    return gated
+
+
+def host_engines(cfg: dict, engine: str | None) -> dict[str, str]:
+    """One engine per host: --engine wins, else the host's own `engine`, else the default."""
+    default = engine or cfg["render"]["engine_default"]
+    return {s: (engine or h.get("engine") or default) for s, h in cfg["hosts"].items() if s in ("s1", "s2")}
+
+
+def render_args(args: argparse.Namespace) -> int:
+    if args.fixture:
+        args.script = FIXTURE
+
+    for name in ("script", "out", "copy_to"):
+        if getattr(args, name):
+            setattr(args, name, getattr(args, name).expanduser())
+    cfg = open_config(args.config, args.show, "render")
+    if isinstance(cfg, int):
+        return cfg
+
+    # Each distinct engine is loaded once, and every one of them clears the registry's machine
+    # size check before any model is imported.
+    host_engine_names = host_engines(cfg, args.engine)
+    unknown = sorted(set(host_engine_names.values()) - set(engines.ENGINES))
+    if unknown:
+        print(
+            f"bad config: engine {unknown[0]!r} is not one of {', '.join(engines.ENGINES)}",
+            file=sys.stderr,
+        )
+        return exits.BAD_INPUT
+    loaded: dict[str, object] = {}
+    try:
+        for name in dict.fromkeys(host_engine_names.values()):
+            loaded[name] = engines.load(name)
+    except engines.EngineUnavailable as e:
+        print(f"engine unavailable: {e}", file=sys.stderr)
+        return exits.ENGINE_UNAVAILABLE
+    engine_slug = "+".join(dict.fromkeys(host_engine_names.values()))
+
+    allow = {
+        "structure": args.allow_structure_fail,
+        "slop": args.allow_slop,
+        "rubric": args.allow_rubric_fail,
+        "grounding": args.allow_ungrounded,
+    }
+    gated = run_gates(args.script, cfg, args.mode, allow)
+    if isinstance(gated, int):
+        return gated
+    if gated.code:
+        return gated.code
+    script_bytes, text, meta, turns = gated.script_bytes, gated.text, gated.meta, gated.turns
+    mode_name, sources = gated.mode_name, gated.sources
 
     # Every engine this render loads is resident at once, so the preflight asks for all of them.
     fits, memory_report = preflight(
@@ -594,7 +795,7 @@ def run(argv: list[str] | None = None) -> int:
     )
     print(memory_report, file=sys.stderr)
     if not fits:
-        return 8
+        return exits.MEMORY
 
     # Fixture-first is per engine, so a two-engine render needs a marker for each: a proven
     # kokoro must not unlock a first full-length higgs render.
@@ -605,7 +806,7 @@ def run(argv: list[str] | None = None) -> int:
         gate_ok, gate_report = fixture_gate(args.script, name, args.first_render_ok, marker_dir)
         print(gate_report, file=sys.stderr)
         if not gate_ok:
-            return 9
+            return exits.FIRST_RENDER
     if is_fixture(args.script):
         gate_result = "fixture"
     elif all(proven.values()):
@@ -623,6 +824,24 @@ def run(argv: list[str] | None = None) -> int:
     stem = args.name or f"{script_stem}-{engine_slug}-{voice_slug}-{time.strftime('%H%M')}"
     out_dir = args.out or (Path(cfg["_root"]) / "out")
     turn_dir = out_dir / f"{stem}-turns"
+    if args.dry_run:
+        plan = {
+            "dry_run": True,
+            "script": str(args.script),
+            "engine": engine_slug,
+            "engines": host_engine_names,
+            "mode": mode_name,
+            "voices": {"s1": voices[0], "s2": voices[1]},
+            "gates": gated.results,
+            "memory_preflight": memory_report,
+            "first_render_gate": gate_result,
+            "turns": len(turns),
+            "words": word_count(turns),
+            "would_write": [str(out_dir / f"{stem}{ext}") for ext in (".wav", ".mp3", ".md", ".json")]
+            + ([str(args.copy_to)] if args.copy_to else []),
+        }
+        print(json.dumps(plan, indent=2))
+        return exits.OK
     turn_dir.mkdir(parents=True, exist_ok=True)
 
     t0 = time.perf_counter()
@@ -634,23 +853,26 @@ def run(argv: list[str] | None = None) -> int:
         voice = engine.voice_for(speaker_cfg)
         wav = turn_dir / f"{i:04d}-{turn.speaker}.wav"
         try:
-            engine.render_turn(
-                turn.text,
-                voice,
-                wav,
-                rcfg["sample_rate"],
-                speed=speaker_cfg.get("speed", 1.0),
-                rate_wpm=rcfg.get("apple_rate_wpm", 175),
-                model_id=rcfg.get(f"{this_engine_name}_model"),
-                speaker=speaker_cfg,
-            )
+            # stdout carries only the JSON log. Model libraries print notes of their own
+            # (mlx-audio announces each Kokoro pipeline there), so they talk to stderr.
+            with contextlib.redirect_stdout(sys.stderr):
+                engine.render_turn(
+                    turn.text,
+                    voice,
+                    wav,
+                    rcfg["sample_rate"],
+                    speed=speaker_cfg.get("speed", 1.0),
+                    rate_wpm=rcfg.get("apple_rate_wpm", 175),
+                    model_id=engines.model_id(this_engine_name, cfg),
+                    speaker=speaker_cfg,
+                )
         except engines.EngineUnavailable as e:
             # Raised when the engine first touches what it needs (a Metal device, `say`,
             # ffmpeg), so turn 1 at the latest. Nothing partial is left behind and no
             # first-render marker is written.
             print(f"engine unavailable: {e}", file=sys.stderr)
             shutil.rmtree(turn_dir, ignore_errors=True)
-            return 2
+            return exits.ENGINE_UNAVAILABLE
         turn_wavs.append(wav)
         print(f"  turn {i}/{len(turns)} {turn.speaker} {voice}", file=sys.stderr)
     render_s = time.perf_counter() - t0
@@ -693,10 +915,10 @@ def run(argv: list[str] | None = None) -> int:
         "engines": host_engine_names,
         "mode": mode_name,
         "voices": {"s1": voices[0], "s2": voices[1]},
-        "structure_gate": "passed" if not structural else "bypassed with --allow-structure-fail",
-        "slop_gate": "passed" if ok else "bypassed with --allow-slop",
-        "rubric_gate": "passed" if not rubric_findings else "bypassed with --allow-rubric-fail",
-        "grounding_gate": grounding_result,
+        "structure_gate": gated.results["structure"],
+        "slop_gate": gated.results["slop"],
+        "rubric_gate": gated.results["rubric"],
+        "grounding_gate": gated.results["grounding"],
         "sources": [str(s) for s in sources],
         "first_render_gate": gate_result,
         "turns": len(turns),
@@ -714,6 +936,72 @@ def run(argv: list[str] | None = None) -> int:
     (out_dir / f"{stem}.json").write_text(json.dumps(log, indent=2) + "\n")
     print(json.dumps(log, indent=2))
     return 0
+
+
+CHECK_DESCRIPTION = """Run the four script gates (structure, slop, rubric, grounding) on a script and report.
+
+Reads only: it loads no engine and no model and takes no lock, so it runs anywhere the show
+and the sources can be read. It writes nothing, except that the first use of the default show
+(~/podcasts/default) creates it from the template, as every command but info does. Every gate
+runs, so one call lists everything wrong; the exit code is the first failing gate's, in that
+order.
+"""
+
+CHECK_EXAMPLES = """examples:
+  podgen check --script ~/podcasts/default/scripts/2026-09-17-A.md
+  podgen check --script ~/podcasts/default/scripts/2026-09-17-A.md --json
+  podgen check --fixture
+
+stdout: one line per gate, `<gate> <result>` (passed, failed, or skipped with the reason),
+or with --json one object with `ok`, `exit_code` and a `gates` map of {result, report}.
+Gate reports also go to stderr.
+"""
+
+
+def build_check_parser(prog: str = "podgen check") -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog=prog,
+        description=CHECK_DESCRIPTION,
+        epilog=f"{CHECK_EXAMPLES}\n{exits.help_table('check')}",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    add_script_choice(ap, "check the six-turn sample script bundled with podgen")
+    add_show_choice(ap)
+    ap.add_argument("--mode", default=None, choices=modes.names(), help=MODE_HELP)
+    ap.add_argument("--json", action="store_true", help="write one JSON object to stdout")
+    return ap
+
+
+def check_main(argv: list[str] | None = None) -> int:
+    """`podgen check`: the gates alone, no engine, no lock."""
+    args = build_check_parser().parse_args(argv)
+    script = FIXTURE if args.fixture else args.script.expanduser()
+    cfg = open_config(args.config, args.show, "check")
+    if isinstance(cfg, int):
+        return cfg
+    gated = run_gates(script, cfg, args.mode, allow={})
+    if isinstance(gated, int):
+        return gated
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    "script": str(script),
+                    "mode": gated.mode_name,
+                    "format": gated.meta.get("format"),
+                    "words": word_count(gated.turns),
+                    "ok": gated.code == 0,
+                    "exit_code": gated.code,
+                    "gates": {g: {"result": gated.results[g], "report": gated.reports[g]} for g in GATE_EXITS},
+                },
+                indent=2,
+            )
+        )
+    else:
+        for gate in GATE_EXITS:
+            print(f"{gate} {gated.results[gate]}")
+    return gated.code
 
 
 if __name__ == "__main__":

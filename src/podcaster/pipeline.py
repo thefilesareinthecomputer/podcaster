@@ -1,34 +1,26 @@
 #!/usr/bin/env python3
-"""One command from a set of source documents to an mp3.
+"""From source documents to a gated, rendered episode.
 
-    podgen run --source notes/ --episode A            # today's date
-    podgen run --source a.md b.md --date 2026-09-17 --episode A --copy-to ~/some/folder
-    podgen run --source notes/ --episode A --new-version   # start scripts/<date>-A-v<n+1>.md
-    podgen run --source notes/ --episode A --mode digest   # another brief and length strategy
+Resolves --mode and --source, finds the newest script for the date and episode, and renders it
+through every gate. When the script is missing, it prints exactly what to write and where (the
+brief, the word budget, the frontmatter and the source text) and exits 5. Write the script
+there, by hand or with an agent, and run the same command again.
 
-Steps: resolve --mode through the mode registry, resolve --source to a list of files, locate the
-newest script for that date and episode, run the slop gate and render. The script itself is written
-by the in-session writer from the mode's brief; when it is missing this command prints exactly what
-to write and where, and exits 5.
-
-`podgen write` is this command with --write-only: the same write step, stopping before the
-render. It exits 5 with the instruction when no script exists, and 0 naming the script when one does.
-
-Exit codes: 0 rendered (or, under --write-only, the script is already there); 4 no usable source
-(a path that does not exist, or a folder with no readable source files); 5 script missing, write it;
-10 the mode named by --mode or config.toml's [mode].default cannot run, refused before any source
-file is read; otherwise render.py's code (1 bad script, 2 engine unavailable, 3 slop gate).
+`podgen write` is this command with --write-only: the write step alone. It exits 5 with the
+instruction while no script exists, and 0 naming the script once one does. Writes: the run
+writes the render's files; write writes nothing unless a model writer is configured.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import time
 from pathlib import Path
 
-from podcaster import guard, modes, paths, render, sources, writers
+from podcaster import engines, exits, guard, modes, paths, render, sources, writers
 from podcaster.script_format import ScriptError, parse_script, strip_frontmatter
 
 SOURCE_SUFFIXES = sources.EXTENSIONS  # .md .txt .pdf .html .htm .url
@@ -342,45 +334,205 @@ def write_instruction(
     return "\n".join(lines)
 
 
-def main(argv: list[str] | None = None) -> int:
-    """The pipeline, wrapped in the machine lock: one model-loading process at a time."""
+WRITE_DESCRIPTION = """Print the brief for one episode's script, or the script's path once it exists.
+
+Reads the sources and the show's prompts, then prints to stderr what a writer needs: the
+mode's brief, the word budget, the frontmatter to copy, the source text, and the exact path
+to save the script at (<show>/scripts/<date>-<episode>.md). Exit 5 means the script is not
+there yet: write it, by hand or with an agent, then run this again or `podgen run`. Writes
+nothing, unless [writer] default in config.toml names a model writer (mlx_lm).
+"""
+
+RUN_DESCRIPTION = """Find the episode's script, gate it and render it, in one command.
+
+Looks for <show>/scripts/<date>-<episode>.md (the newest -vN version). When it is missing,
+this is `podgen write`: it prints the brief and exits 5. When it exists, it is rendered as by
+`podgen render --script <it>`. Writes the render to <show>/out/ (or --out).
+"""
+
+WRITE_EXAMPLES = """examples:
+  podgen write --source ~/notes/project --episode A        # the brief; exit 5 until the script exists
+  podgen write --source ~/notes/project --episode A --json # the same as one JSON object on stdout
+
+stdout: the script's path once it exists, or with --json one object (script, exists,
+budget_words, frontmatter, instruction, ...). The brief goes to stderr. Only `--fetch`
+reaches the network.
+"""
+
+RUN_EXAMPLES = """examples:
+  podgen run --source ~/notes/project --episode A          # gate and render the day's script
+  podgen run --source ~/notes/project --episode A --dry-run
+  podgen run --source ~/notes/project --episode A --new-version   # brief for a -v2 script
+
+stdout: the render's JSON log; with --json, when the script is missing, the write step's
+JSON object instead. The brief and every report go to stderr. Only `--fetch` reaches the
+network.
+"""
+
+
+def script_date(value: str) -> str:
+    """--date: a real calendar date as YYYY-MM-DD, since it goes into file names."""
     try:
-        with guard.single_instance():
-            return run(argv)
-    except guard.Busy as e:
-        print(f"pipeline: {e}", file=sys.stderr)
-        return guard.EXIT_BUSY
+        time.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a date as YYYY-MM-DD") from None
+    return value
+
+
+def build_parser(prog: str = "podgen run") -> argparse.ArgumentParser:
+    is_write = prog.endswith("write")
+    ap = argparse.ArgumentParser(
+        prog=prog,
+        description=WRITE_DESCRIPTION if is_write else RUN_DESCRIPTION,
+        epilog=(
+            f"{WRITE_EXAMPLES}\n{exits.help_table('write')}"
+            if is_write
+            else f"{RUN_EXAMPLES}\n{exits.help_table('run')}"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+
+    def render_only(text: str) -> str:
+        # `podgen write` never renders: it accepts run's flags but does not list the render's.
+        return argparse.SUPPRESS if is_write else text
+
+    ap.add_argument(
+        "--source",
+        nargs="+",
+        type=Path,
+        required=True,
+        help=(
+            "one or more files or folders to read: a file is read whatever its suffix; a folder gives its "
+            ".md .txt .pdf .html .htm .url files, not its subfolders (see --recursive). Required: it builds "
+            "the brief and a new script's sources: line. To render a finished script on its own, use "
+            "podgen render --script"
+        ),
+    )
+    ap.add_argument(
+        "--date",
+        type=script_date,
+        default=time.strftime("%Y-%m-%d"),
+        help="the script's date, YYYY-MM-DD (default today); pass the same date if you finish a script after midnight",
+    )
+    ap.add_argument("--episode", default=None, help="a free label; the script is <show>/scripts/<date>-<episode>.md (default: [episode] default in config.toml, A in the template)")
+    ap.add_argument(
+        "--mode",
+        default=None,
+        choices=modes.names(),
+        help=(
+            "the kind of episode the brief asks for (default: [mode] default in config.toml, briefing in the "
+            f"template); an existing script keeps the mode in its frontmatter. {modes.help_text()}"
+        ),
+    )
+    ap.add_argument(
+        "--new-version",
+        action="store_true",
+        help="print the brief for a new version, <date>-<episode>-v<n+1>.md, instead of using the newest script; once it is written, run again without this flag",
+    )
+    ap.add_argument("--write-only", action="store_true", help=argparse.SUPPRESS if is_write else "stop after the write step; never render (this is `podgen write`)")
+    ap.add_argument(
+        "--format",
+        default=None,
+        help=(
+            "the episode's shape, a [formats.<name>] table in config.toml: hosts, minutes and structure "
+            "(default: [episode] format). The template has deep-dive, brief (one host), critique and debate; "
+            "an unknown name lists the show's"
+        ),
+    )
+    ap.add_argument("--length", default="default", choices=sorted(LENGTH_SCALE), help="scale the word budget: short 0.5, default 1.0, long 1.6")
+    ap.add_argument("--focus", default="", help="one instruction for this episode only, e.g. what to dwell on or the listener's level")
+    ap.add_argument(
+        "--writer",
+        default=None,
+        choices=list(writers.WRITERS),
+        help=(
+            "who writes the script: manual (you or an agent, from the printed brief) or mlx_lm (a local model: "
+            "needs podgen installed with the mlx_lm extra, a 24GB Mac, [writer] mlx_lm_model in config.toml and "
+            "podgen download --writer mlx_lm; see the README). Default: [writer] default in config.toml, else manual"
+        ),
+    )
+    ap.add_argument("--recursive", action="store_true", help="also read a --source folder's subfolders")
+    ap.add_argument("--fetch", action="store_true", help="download the links in .url sources; without it they are skipped with a note (the only network step)")
+    ap.add_argument("--show", default=None, type=Path, help="show folder holding config.toml, prompts/, voices/, scripts/ and out/ (default: $PODGEN_SHOW, else ~/podcasts/default)")
+    ap.add_argument("--config", default=None, type=Path, help="config file (default <show>/config.toml)")
+    ap.add_argument(
+        "--engine",
+        default=None,
+        choices=list(engines.ENGINES),
+        help=render_only("the render's engine for both hosts (default: each host's own engine, else [render] engine_default in config.toml)"),
+    )
+    ap.add_argument("--out", default=None, type=Path, help=render_only("the render's output folder (default <show>/out)"))
+    ap.add_argument("--name", default=None, help=render_only("the render's output file stem (default: date-script-engine-voices-HHMM)"))
+    ap.add_argument("--keep-turns", action="store_true", help=render_only("keep the per-turn wavs"))
+    ap.add_argument("--copy-to", default=None, type=Path, help=render_only("also copy the mp3 (or wav) and its script here"))
+    for flag, gate in (
+        ("--allow-structure-fail", "structure"),
+        ("--allow-slop", "slop"),
+        ("--allow-rubric-fail", "rubric"),
+        ("--allow-ungrounded", "grounding"),
+    ):
+        ap.add_argument(flag, action="store_true", help=render_only(f"render even if the {gate} gate fails (the bypass is recorded in the log)"))
+    ap.add_argument(
+        "--first-render-ok",
+        action="store_true",
+        help=render_only("render a full script on an engine that has not yet rendered the --fixture sample here"),
+    )
+    ap.add_argument(
+        "-n",
+        "--dry-run",
+        action="store_true",
+        help="never run a model writer or write a script" + ("" if is_write else "; plan the render with `podgen render --dry-run`"),
+    )
+    ap.add_argument(
+        "--json",
+        action="store_true",
+        help="write one JSON object to stdout" + ("" if is_write else "; when the script is missing, the write step's (a render prints its JSON log either way)"),
+    )
+    return ap
+
+
+# Flags `podgen write` refuses: they only mean something to a render, which write never runs.
+RENDER_ONLY = (
+    "engine", "out", "name", "keep_turns", "copy_to", "allow_structure_fail", "allow_slop",
+    "allow_rubric_fail", "allow_ungrounded", "first_render_ok",
+)
+
+
+def main(argv: list[str] | None = None, prog: str = "podgen run") -> int:
+    """Parse, then run. The machine lock is taken only around a model load (a model writer or
+    the render), so --help, a usage error and the manual write step never touch it."""
+    ap = build_parser(prog)
+    args = ap.parse_args(argv)
+    if prog.endswith("write"):
+        given = ["--" + f.replace("_", "-") for f in RENDER_ONLY if getattr(args, f)]
+        if given:
+            ap.error(f"{', '.join(given)} only apply to a render; podgen write never renders. Use podgen run or podgen render")
+    return run_args(args)
 
 
 def run(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--source", nargs="+", type=Path, required=True, help="one or more source files or folders (.md .txt .pdf .html .htm .url)")
-    ap.add_argument("--date", default=time.strftime("%Y-%m-%d"))
-    ap.add_argument("--episode", default=None, help="script name key for scripts/<date>-<episode>.md (default from config.toml)")
-    ap.add_argument("--engine", default=None)
-    ap.add_argument("--mode", default=None, help=f"one of {', '.join(modes.names())} (default from config.toml [mode].default)")
-    ap.add_argument("--copy-to", default=None)
-    ap.add_argument("--new-version", action="store_true", help="ask for a fresh script version instead of rendering the newest")
-    ap.add_argument("--write-only", action="store_true", help="stop after the write step; never render")
-    ap.add_argument("--allow-slop", action="store_true")
-    ap.add_argument("--allow-rubric-fail", action="store_true", help="passed through to the render's rubric gate")
-    ap.add_argument("--allow-ungrounded", action="store_true", help="passed through to the render's grounding gate")
-    ap.add_argument("--allow-structure-fail", action="store_true", help="passed through to the render's structure gate")
-    ap.add_argument("--format", default=None, help="a [formats.*] table from config.toml (default [episode] format)")
-    ap.add_argument("--length", default="default", choices=sorted(LENGTH_SCALE), help="scale the mode's word budget")
-    ap.add_argument("--focus", default="", help="one instruction for this episode only, e.g. what to dwell on or the listener's level")
-    ap.add_argument("--writer", default=None, help=f"one of {', '.join(writers.WRITERS)} (default from config.toml [writer].default)")
-    ap.add_argument("--recursive", action="store_true", help="search a --source folder's subfolders too")
-    ap.add_argument("--fetch", action="store_true", help="allow .url sources to be fetched (this is the only network step)")
-    ap.add_argument("--show", default=None, type=Path, help="show folder holding config.toml, prompts/, voices/, scripts/, out/ (default: $PODGEN_SHOW, else ~/podcasts/default)")
-    ap.add_argument("--config", default=None, type=Path, help="config file (default <show>/config.toml)")
-    args = ap.parse_args(argv)
+    return main(argv)
 
+
+def locked(step: str, fn, *fn_args):
+    """Call fn under the machine lock. Returns (exit code, None) when the lock is refused."""
     try:
-        cfg = render.load_config(args.config or paths.show_config(args.show))
-    except (KeyError, OSError) as e:
-        print(f"bad config: {e}", file=sys.stderr)
-        return 1
+        with guard.single_instance():
+            return 0, fn(*fn_args)
+    except guard.Busy as e:
+        print(f"{step}: {e}", file=sys.stderr)
+        return exits.BUSY, None
+    except guard.Denied as e:
+        print(f"{step}: {e}", file=sys.stderr)
+        return exits.DENIED, None
+
+
+def run_args(args: argparse.Namespace) -> int:
+    config_path = (args.config.expanduser() if args.config else paths.show_config(args.show)).resolve()
+    cfg = render.open_config(config_path, None, "write")
+    if isinstance(cfg, int):
+        return cfg
     root = Path(cfg["_root"])
     scripts_dir = root / "scripts"
     episode = args.episode or cfg["episode"]["default"]
@@ -392,13 +544,13 @@ def run(argv: list[str] | None = None) -> int:
         mode = modes.load(args.mode or cfg["mode"]["default"], cfg)
     except modes.ModeUnavailable as e:
         print(f"mode unavailable: {e}", file=sys.stderr)
-        return 10
+        return exits.MODE
 
     try:
         source_files = resolve_sources(args.source, recursive=args.recursive)
     except SourceError as e:
         print(f"no source: {e}", file=sys.stderr)
-        return 4
+        return exits.NO_SOURCE
     fetch = sources.default_fetch if args.fetch else None
     max_words = int(cfg.get("sources", {}).get("max_words", sources.DEFAULT_MAX_WORDS))
 
@@ -406,8 +558,9 @@ def run(argv: list[str] | None = None) -> int:
         fmt = episode_format(cfg, args.format)
     except KeyError as e:
         print(f"bad config: {e}", file=sys.stderr)
-        return 1
+        return exits.BAD_INPUT
 
+    result: dict = {"mode": mode.spec.name, "format": fmt["name"], "sources": [str(s) for s in source_files]}
     script, version = latest_script(args.date, episode, scripts_dir)
     if script is None or args.new_version:
         target = scripts_dir / (f"{args.date}-{episode}.md" if version == 0 else f"{args.date}-{episode}-v{version + 1}.md")
@@ -430,36 +583,60 @@ def run(argv: list[str] | None = None) -> int:
             )
         except SourceError as e:
             print(f"no source: {e}", file=sys.stderr)
-            return 4
+            return exits.NO_SOURCE
         except modes.ModeUnavailable as e:
             # A length strategy missing a config key only shows up here, once it is asked
             # for a budget; it is still a mode failure and refuses the same way.
             print(f"mode unavailable: {e}", file=sys.stderr)
-            return 10
+            return exits.MODE
         print(instruction, file=sys.stderr)
+        writer_name = args.writer or cfg.get("writer", {}).get("default", "manual")
+        result.update(
+            script=str(target),
+            exists=False,
+            writer=writer_name,
+            budget_words=budget,
+            brief=str(mode.brief),
+            frontmatter=script_frontmatter(args.date, episode, mode.spec.name, source_files, budget, fmt["name"]),
+            instruction=instruction,
+        )
+
+        def missing(code: int) -> int:
+            if args.json:
+                print(json.dumps(result, indent=2))
+            return code
 
         # The registry decides whether anything can be written here; the instruction above is
         # what a person or an in-session agent needs either way. `manual` raises at once, which
-        # is today's exit 5. Any other writer produces the script, it is saved, and the run
-        # continues to the gates as though the file had been dropped in by hand.
-        writer_name = args.writer or cfg.get("writer", {}).get("default", "manual")
+        # is exit 5. Any other writer produces the script, it is saved, and the run continues
+        # to the gates as though the file had been dropped in by hand.
         try:
             writer = writers.load(writer_name)
         except writers.WriterUnavailable as e:
             print(f"writer unavailable: {e}", file=sys.stderr)
-            return 5
+            return missing(exits.SCRIPT_MISSING)
+        if args.dry_run:
+            print(f"pipeline: dry run, the {writer_name} writer was not run and no script was written", file=sys.stderr)
+            return missing(exits.SCRIPT_MISSING)
         spec = writers.WRITERS.get(writer_name)
-        try:
-            text = writer.write(
+
+        def write_script() -> str:
+            return writer.write(
                 build_brief(cfg, mode, fmt, args.focus, budget),
                 writer_input,
                 budget,
                 model_id=cfg.get("writer", {}).get(f"{writer_name}_model"),
                 options=cfg.get("writer", {}),
             )
+
+        try:
+            # Only a writer that holds a model takes the machine lock; `manual` loads nothing.
+            code, text = locked("pipeline", write_script) if spec and spec.resident_gb else (0, write_script())
         except writers.WriterUnavailable as e:
             print(str(e), file=sys.stderr)
-            return 5
+            return missing(exits.SCRIPT_MISSING)
+        if code:
+            return code
         head = script_frontmatter(args.date, episode, mode.spec.name, source_files, budget, fmt["name"])
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(f"{head}\n{text.lstrip()}", encoding="utf-8")
@@ -468,39 +645,39 @@ def run(argv: list[str] | None = None) -> int:
         except ScriptError as e:
             print(f"the {writer_name} writer produced a script that does not parse: {e}", file=sys.stderr)
             print(f"it is saved at {target} so it can be read and fixed", file=sys.stderr)
-            return 5
+            return missing(exits.SCRIPT_MISSING)
         print(
             f"pipeline: {writer_name} wrote {target.name}"
             + (" (the brief and the sources left this machine)" if spec and spec.leaves_machine else ""),
             file=sys.stderr,
         )
         script, version = target, (version + 1 if version else 1)
+        result.update(exists=True, written_by=writer_name)
 
     if args.write_only:
-        print(f"script exists: {script}")
-        return 0
+        result.update(script=str(script), exists=True, version=version)
+        if not args.json:
+            print(f"script exists: {script}", file=sys.stderr)
+        print(json.dumps(result, indent=2) if args.json else script)
+        return exits.OK
 
     print(
         f"pipeline: {len(source_files)} source(s), mode {mode.spec.name}, script {script.name} (v{version})",
         file=sys.stderr,
     )
-    render_args = ["--script", str(script), "--config", str(root / "config.toml")]
-    if args.engine:
-        render_args += ["--engine", args.engine]
-    if args.copy_to:
-        render_args += ["--copy-to", args.copy_to]
-    if args.allow_slop:
-        render_args.append("--allow-slop")
-    if args.allow_rubric_fail:
-        render_args.append("--allow-rubric-fail")
-    if args.allow_ungrounded:
-        render_args.append("--allow-ungrounded")
-    if args.allow_structure_fail:
-        render_args.append("--allow-structure-fail")
+    # The same config file the write step read, whatever it is named.
+    render_args = ["--script", str(script), "--config", str(config_path)]
+    for flag in ("engine", "out", "name", "copy_to"):
+        if getattr(args, flag):
+            render_args += ["--" + flag.replace("_", "-"), str(getattr(args, flag))]
+    for flag in ("allow_slop", "allow_rubric_fail", "allow_ungrounded", "allow_structure_fail", "first_render_ok", "keep_turns"):
+        if getattr(args, flag):
+            render_args.append("--" + flag.replace("_", "-"))
     # --mode is not forwarded: the render resolves the mode from the script's own frontmatter.
-    # run(), not main(): this process already holds the machine lock, and taking it twice
-    # would refuse itself.
-    return render.run(render_args)
+    if args.dry_run:
+        return render.run(render_args + ["--dry-run"])
+    code, rendered = locked("pipeline", render.run, render_args)
+    return code or rendered
 
 
 if __name__ == "__main__":

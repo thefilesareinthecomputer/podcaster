@@ -14,10 +14,13 @@ import sys
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
+from podcaster import exits, paths
+
 # The lock is per machine, not per checkout: two clones of this repo on one Mac must
-# contend for it, since the thing being guarded is the machine's memory, not the tree.
-LOCK_FILE = Path.home() / ".podcaster.lock"
-EXIT_BUSY = 11  # 6 is the rubric gate; every code render.py returns has one meaning
+# contend for it, since the thing being guarded is the machine's memory, not the tree. It
+# lives in $PODGEN_HOME (paths.py), so a sandbox that cannot write home can give it a folder.
+LOCK_FILE = paths.LOCK_FILE
+EXIT_BUSY = exits.BUSY
 MLX_MEMORY_FRACTION = 0.75  # cap mlx at this share of physical memory so an overrun raises instead of swapping
 MLX_CACHE_GB = 4  # freed Metal buffers mlx may keep; measured: uncapped, a 3B TTS model held 50GB
 MODEL_NAMESPACE = "mlx-community/"  # the only Hugging Face namespace models are pulled from; AGENTS.md makes others ask-first
@@ -27,17 +30,32 @@ HEADROOM_GB = 1.0  # free memory insisted on beyond a model's resident estimate;
 # earlier entry on PATH must not be able to answer for them.
 VM_STAT = "/usr/bin/vm_stat"
 SYSCTL = "/usr/sbin/sysctl"
+SYSTEM_TOOL_TIMEOUT_S = 10  # vm_stat and sysctl answer in milliseconds; past this the machine is in trouble
 
 
 class Busy(RuntimeError):
     """Another run holds the lock. The message says which pid."""
 
 
+class Denied(PermissionError):
+    """podgen cannot create its state folder or lock file. The message names the path and the fix."""
+
+
 @contextmanager
 def single_instance(lock_file: Path | None = None):
-    """Hold the machine lock for the duration, or raise Busy naming the holder."""
+    """Hold the machine lock for the duration, or raise Busy naming the holder.
+
+    Raises Denied when the lock's folder or file cannot be created, which is what a sandbox
+    that denies writes to home looks like."""
     path = Path(lock_file or LOCK_FILE)
-    fh = open(path, "a+")
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        fh = open(path, "a+")
+    except OSError as e:
+        raise Denied(
+            f"cannot write the machine lock {path} ({e.strerror or e}); "
+            f"set {paths.HOME_ENV} to a folder this run may write"
+        ) from e
     # The file carries a pid and sits in the user's home; nobody else needs to read it.
     with suppress(OSError):
         os.fchmod(fh.fileno(), 0o600)
@@ -76,7 +94,7 @@ def _vm_stat_pages(text: str) -> dict[str, int]:
 def free_memory_gb(vm_stat_text: str | None = None, page_size: int = 16384) -> float:
     """Memory that can be claimed now: free, inactive, speculative and purgeable pages."""
     if vm_stat_text is None:
-        vm_stat_text = subprocess.run([VM_STAT], capture_output=True, text=True, check=True).stdout
+        vm_stat_text = subprocess.run([VM_STAT], capture_output=True, text=True, check=True, timeout=SYSTEM_TOOL_TIMEOUT_S).stdout
     p = _vm_stat_pages(vm_stat_text)
     claimable = sum(p.get(k, 0) for k in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"))
     return claimable * page_size / (1024**3)
@@ -100,7 +118,7 @@ def cap_mlx_memory(fraction: float = MLX_MEMORY_FRACTION) -> int:
     with a traceback; callers map the error to a refusal that names the reason."""
     import mlx.core as mx
 
-    total = int(subprocess.run([SYSCTL, "-n", "hw.memsize"], capture_output=True, text=True, check=True).stdout)
+    total = int(subprocess.run([SYSCTL, "-n", "hw.memsize"], capture_output=True, text=True, check=True, timeout=SYSTEM_TOOL_TIMEOUT_S).stdout)
     cap = int(total * fraction)
     mx.set_memory_limit(cap)
     mx.set_cache_limit(MLX_CACHE_GB * 1024**3)

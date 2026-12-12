@@ -101,6 +101,13 @@ def names() -> list[str]:
     return list(MODES)
 
 
+def help_text() -> str:
+    """One clause per mode for --help, from the registry's own notes."""
+    return "; ".join(
+        f"{name}: {spec.note}" + (" (exits 10)" if spec.note == NOT_WRITTEN else "") for name, spec in MODES.items()
+    )
+
+
 def spec(name: str) -> ModeSpec:
     """Return the registry entry alone, with no brief and no config lookup.
 
