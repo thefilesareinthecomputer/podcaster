@@ -7,6 +7,9 @@ the release PR into `main` turns that heading into the version.
 
 - `develop` is now the default branch; `main` takes changes only by a release PR from it.
 - CHANGELOG.md added; `.kg/`, `.claude/inbox/` and local settings files are gitignored.
+- Security: `--fetch` refuses every address that is not publicly routable. The old list of
+  private ranges let `0.0.0.0`, IPv4-mapped IPv6 loopback (`::ffff:127.0.0.1`) and carrier
+  NAT addresses through.
 
 ## v0.4.2 - 2026-12-12
 

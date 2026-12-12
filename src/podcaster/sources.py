@@ -10,7 +10,7 @@ visible `# truncated` marker, never silently.
 from __future__ import annotations
 
 import sys
-from ipaddress import ip_address, ip_network
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path
 from socket import gaierror, getaddrinfo
 from typing import Callable
@@ -59,24 +59,12 @@ def read_html(html: str, url: str | None = None) -> str:
     return (trafilatura.extract(html, url=url, include_comments=False, include_tables=True) or "").strip()
 
 
-PRIVATE_NETS = (
-    ip_network("127.0.0.0/8"),
-    ip_network("::1/128"),
-    ip_network("10.0.0.0/8"),
-    ip_network("172.16.0.0/12"),
-    ip_network("192.168.0.0/16"),
-    ip_network("169.254.0.0/16"),
-    ip_network("fc00::/7"),
-    ip_network("fe80::/10"),
-)
-
-
 def check_url(url: str) -> None:
     """Refuse a URL this repo should not fetch. Raises OSError naming the reason.
 
     Two checks. The scheme must be http or https, so a `.url` file cannot reach `file://` or
-    anything else the library would happily open. The host must not resolve into loopback,
-    link-local or private space: this is the only outbound path in the repo, and whatever
+    anything else the library would happily open. Every address the host resolves to must be
+    publicly routable (see publicly_routable): this is the only outbound path in the repo, and whatever
     comes back goes into the writer's prompt and from there into a script, so a URL pointing
     at a local service would read that service's response into the episode.
     """
@@ -90,10 +78,24 @@ def check_url(url: str) -> None:
     except gaierror as e:
         raise OSError(f"refusing {url}: {parsed.hostname} does not resolve ({e})") from e
     for info in infos:
-        address = ip_address(info[4][0])
-        for net in PRIVATE_NETS:
-            if address.version == net.version and address in net:
-                raise OSError(f"refusing {url}: {parsed.hostname} resolves to {address}, a private address")
+        address = ip_address(info[4][0].split("%", 1)[0])  # drop an IPv6 zone id such as %en0
+        if not publicly_routable(address):
+            raise OSError(f"refusing {url}: {parsed.hostname} resolves to {address}, not a public address")
+
+
+def publicly_routable(address: IPv4Address | IPv6Address) -> bool:
+    """True only for a globally routable unicast address.
+
+    A list of private ranges always misses one: 0.0.0.0 reaches local services on macOS,
+    ::ffff:127.0.0.1 is loopback wearing an IPv6 address, and 100.64.0.0/10 is carrier NAT.
+    The standard library's is_global covers every special-purpose block the IANA registries
+    list, so the guard asks it, after unwrapping an IPv4 address carried inside IPv6.
+    """
+    if isinstance(address, IPv6Address):
+        inner = address.ipv4_mapped or address.sixtofour
+        if inner is not None:
+            address = inner
+    return address.is_global and not address.is_multicast
 
 
 def default_fetch(url: str) -> str:
