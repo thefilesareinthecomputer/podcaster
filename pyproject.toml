@@ -1,13 +1,21 @@
 [project]
 name = "podcaster"
-version = "0.4.1"
+version = "0.4.2"
 description = "Local two-host podcast generator for Apple Silicon: script, slop gate, render."
 requires-python = ">=3.12,<3.13"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
     "mlx-audio>=0.6.7,<0.7",
-    "misaki[en]>=0.9.4",   # Kokoro's text-to-phoneme step; an optional extra of mlx-audio that Kokoro cannot run without
+    # Kokoro's text-to-phoneme step. misaki's `en` extra is these four plus
+    # spacy-curated-transformers, which pulls in torch (about 540 MB) for spaCy's transformer
+    # models; podgen uses the small en_core_web_sm model, and a Kokoro render without torch
+    # was measured the same as one with it (2026-12-11). So the four are named here directly.
+    "misaki>=0.9.4",
+    "espeakng-loader>=0.2.4",
+    "num2words>=0.5.14",
+    "phonemizer-fork>=3.3.2",
+    "spacy>=3.8.16,<4",
     # spaCy's English model, which misaki tags words with. misaki would download it at first use
     # through `uv pip install`, which fails under `uv tool install`; pinned here it installs with
     # everything else, hashed in uv.lock. MIT, about 13MB.

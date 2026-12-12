@@ -30,6 +30,9 @@ layer. No subject names, personal references, voice ids or prompt text in code.
 - Every pull request into `main` is a release: raise the version with `uv version --bump`
   (CI's `version` job refuses a PR that doesn't); CI's `release` job tags `v<version>` and
   publishes the wheel after the merge. Dependabot PRs are exempt.
+- `constraints.txt` is `uv.lock` exported as pinned versions (command in the README's
+  Development section). Installs pass it with `-c`, because `uv tool install` ignores the lock.
+  Regenerate it with every lock change; CI's `version` job refuses a stale one.
 - Tests never download a model, render audio, reach the network, or touch `~/podcasts` or
   `~/.podcaster`. `tests/support.py` points the run at a temporary show, `PODGEN_HOME` and
   marker folder; any test that drives a `main()` imports it.
@@ -66,8 +69,9 @@ layer. No subject names, personal references, voice ids or prompt text in code.
 
 ## Ask first
 
-- Any dependency beyond mlx-audio, misaki, spaCy's en_core_web_sm, pypdf, trafilatura and the
-  optional mlx-lm.
+- Any dependency beyond mlx-audio, misaki (with espeakng-loader, num2words, phonemizer-fork and
+  spacy, the parts of its `en` extra Kokoro uses; the extra itself pulls in torch), spaCy's
+  en_core_web_sm, pypdf, trafilatura and the optional mlx-lm.
 - Changing the `[S1]`/`[S2]` tag format.
 - Adding an RSS, upload or hosting step.
 - Pulling a model outside the Hugging Face `mlx-community` namespace.
