@@ -36,14 +36,21 @@ You need:
 - [uv](https://docs.astral.sh/uv/). Install it with `brew install uv`. It installs Python 3.12 if you don't have it.
 - `ffmpeg`, for mp3 output and for the macOS voices. Install it with `brew install ffmpeg`.
 
-Install a release. Every release is tagged `v<version>` on the [releases page](https://github.com/thefilesareinthecomputer/podcaster/releases):
+Install a release. Every release is tagged `v<version>` on the [releases page](https://github.com/thefilesareinthecomputer/podcaster/releases). Without a clone, install straight from GitHub:
 
 ```bash
 uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.4.0
 podgen --version
 ```
 
-podgen runs from uv's tool folder and needs no clone of this repo. Then fetch the default engine's model, about 390 MB, and render the sample script that ships with podgen:
+From a clone, check out the release tag and install from the folder:
+
+```bash
+git checkout v0.4.0
+uv tool install --reinstall .
+```
+
+Either way podgen runs from its own copy in uv's tool folder, so the clone can change or move without affecting it. Don't add `-e`: an editable install runs from the clone instead. Then fetch the default engine's model, about 390 MB, and render the sample script that ships with podgen:
 
 ```bash
 podgen download
@@ -183,6 +190,8 @@ Install the newer release over the old one, then fetch any model it changed:
 uv tool install --reinstall git+https://github.com/thefilesareinthecomputer/podcaster@v<version>
 podgen download
 ```
+
+From a clone: `git pull`, `git checkout v<version>`, `uv tool install --reinstall .`, then `podgen download`.
 
 Your shows are outside the install, so an update never touches them.
 
