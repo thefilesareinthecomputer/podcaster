@@ -30,12 +30,21 @@ layer. No subject names, personal references, voice ids or prompt text in code.
 - Every pull request into `main` is a release: raise the version with `uv version --bump`
   (CI's `version` job refuses a PR that doesn't); CI's `release` job tags `v<version>` and
   publishes the wheel after the merge. Dependabot PRs are exempt.
-- Tests never download a model, render audio, or touch `~/podcasts` or `~/.podcaster`.
-  `tests/support.py` points the run at a temporary show and marker folder;
-  any test that drives a `main()` imports it.
+- Tests never download a model, render audio, reach the network, or touch `~/podcasts` or
+  `~/.podcaster`. `tests/support.py` points the run at a temporary show, `PODGEN_HOME` and
+  marker folder; any test that drives a `main()` imports it.
 - `src/podcaster/paths.py` owns every location: the packaged template, fixture and linter,
-  machine state under `~/.podcaster`, and show resolution
-  (`--show`, then `$PODGEN_SHOW`, then `~/podcasts/default`).
+  podgen's own state under `$PODGEN_HOME` (default `~/.podcaster`: the lock and the
+  first-render markers), and show resolution (`--show`, then `$PODGEN_SHOW`, then
+  `~/podcasts/default`).
+- The command line follows the cli-design standard: `src/podcaster/exits.py` is the one table
+  of exit codes (2 is a usage error only), stdout holds the result and stderr everything else,
+  arguments are parsed before the lock, and new commands get `--help` examples, `--json` where
+  a program reads the result, and `--dry-run` where they write. The README's exit-code table
+  is tested against `exits.py`.
+- Renders and writers never reach the network. `engines.hold_offline()` sets Hugging Face's
+  offline switch before any model library imports, and a model missing from the cache is
+  refused (exit 13) naming `podgen download`, the only command that fetches models.
 - Engines and writers live in memory-gated registries (`engines/`, `writers/`), modes in
   `modes/`. New ones register there, never inside `pipeline.py` or `render.py`.
 - Relative paths in a show's config resolve against the show folder and are confined to it;
@@ -47,7 +56,8 @@ layer. No subject names, personal references, voice ids or prompt text in code.
   rubric (6), grounding (7), memory preflight (8), fixture-first (9).
   `--allow-slop` is for a verbatim quote, with the reason stated.
 - One model-loading run at a time per machine, enforced by `guard.py` with a lock at
-  `~/.podcaster.lock` (exit 11). Agents: run `pgrep -fl "podgen|mlx_lm"` before starting a
+  `$PODGEN_HOME/podgen.lock` (exit 11), taken only around a model load. Agents: run
+  `pgrep -fl "podgen|mlx_lm"` before starting a
   render, never start a second one, and never background a model load you will not watch.
 - Output names carry the date, script, engine, both voices and a time; nothing overwrites.
 - Examples, fixtures and tests use synthetic material only. The shipped examples describe

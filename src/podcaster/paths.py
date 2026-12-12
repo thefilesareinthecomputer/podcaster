@@ -2,8 +2,11 @@
 
 The package carries a show template (config, voice pool, generic prompts), the fixture script
 and the vendored slop linter. Everything a podcast owns lives in a show folder outside the
-package: config.toml, in/, prompts/, voices/, scripts/ and out/. Machine state, the per-engine
-first-render markers, lives under ~/.podcaster so every show on the machine shares it.
+package: config.toml, in/, prompts/, voices/, scripts/ and out/.
+
+podgen's own state is the machine lock and the per-engine first-render markers. It lives in
+$PODGEN_HOME, default ~/.podcaster, so one variable moves all of it, for a sandbox or a test.
+Runs that see different PODGEN_HOME folders do not share the lock.
 
 The show is --show when given, else $PODGEN_SHOW, else ~/podcasts/default, which is created
 from the template the first time it is needed.
@@ -21,7 +24,9 @@ TEMPLATE = PACKAGE / "template"
 FIXTURE = PACKAGE / "fixtures" / "short.md"
 SLOP_CHECK = PACKAGE / "vendor" / "slop_check.py"
 
-STATE = Path.home() / ".podcaster"
+HOME_ENV = "PODGEN_HOME"
+STATE = Path(os.environ.get(HOME_ENV) or Path.home() / ".podcaster").expanduser()
+LOCK_FILE = STATE / "podgen.lock"
 FIRST_RENDER_DIR = STATE / "first-render-ok"
 
 SHOW_ENV = "PODGEN_SHOW"
@@ -32,10 +37,34 @@ PROMPT_FILES = ("rules.md", "s1.md", "s2.md")
 
 def show_root(show: Path | None = None) -> Path:
     """The show folder: --show, else $PODGEN_SHOW, else ~/podcasts/default."""
+    return show_source(show)[0]
+
+
+def show_source(show: Path | None = None) -> tuple[Path, str]:
+    """The show folder and where that choice came from: "--show", "$PODGEN_SHOW" or "default"."""
     if show:
-        return Path(show).expanduser()
+        return Path(show).expanduser(), "--show"
     env = os.environ.get(SHOW_ENV)
-    return Path(env).expanduser() if env else DEFAULT_SHOW
+    if env:
+        return Path(env).expanduser(), f"${SHOW_ENV}"
+    return DEFAULT_SHOW, "default"
+
+
+def init_plan(target: Path, template: Path = TEMPLATE) -> list[str]:
+    """What init_show would create in `target`, relative paths, folders ending in '/'."""
+    plan = [f"{d}/" for d in SHOW_DIRS if not (target / d).is_dir()]
+    for rel in _template_files(template):
+        dst = target / rel
+        if (template / rel).exists() and not dst.exists() and not dst.is_symlink():
+            plan.append(rel)
+    return plan
+
+
+def _template_files(template: Path) -> list[str]:
+    copies = ["config.toml", "voices/voices.toml"]
+    copies += [f"prompts/{name}" for name in PROMPT_FILES]
+    copies += [f"prompts/briefs/{p.name}" for p in sorted((template / "prompts" / "briefs").glob("*.md"))]
+    return copies
 
 
 def init_show(target: Path, template: Path = TEMPLATE) -> list[str]:
@@ -44,10 +73,7 @@ def init_show(target: Path, template: Path = TEMPLATE) -> list[str]:
     made: list[str] = []
     for d in SHOW_DIRS:
         (target / d).mkdir(parents=True, exist_ok=True)
-    copies = ["config.toml", "voices/voices.toml"]
-    copies += [f"prompts/{name}" for name in PROMPT_FILES]
-    copies += [f"prompts/briefs/{p.name}" for p in sorted((template / "prompts" / "briefs").glob("*.md"))]
-    for rel in copies:
+    for rel in _template_files(template):
         src, dst = template / rel, target / rel
         # is_symlink() too: a dangling link reports exists() False and copy2 would write through it.
         if src.exists() and not dst.exists() and not dst.is_symlink():

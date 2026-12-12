@@ -1,3 +1,5 @@
+import contextlib
+import io
 import tempfile
 import tomllib
 import unittest
@@ -296,19 +298,17 @@ class ModeWiring(unittest.TestCase):
         self.assertIn(str(self.show / "prompts" / "briefs" / "briefing.md"), printed)
         self.assertIn(f"about {expected} words", printed)
 
-    def test_unknown_mode_exits_10_naming_the_choices_before_any_source_is_read(self):
+    def test_unknown_mode_flag_is_a_usage_error_naming_the_choices_before_any_source_is_read(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            # The source does not exist either: a mode failure must come first, so this is 10, not 4.
-            code, printed = self.run_write(
-                ["--source", str(root / "missing.md"), "--date", "1999-01-01", "--episode", "A", "--mode", "nope"],
-                root,
-            )
+            # The source does not exist either: the mode is refused first, so this is 2, not 4.
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as ctx:
+                pipeline.main(["--source", str(root / "missing.md"), "--date", "1999-01-01", "--mode", "nope"])
             self.assertEqual(list(root.iterdir()), [])
-        self.assertEqual(code, 10)
-        self.assertIn("mode unavailable:", printed)
+        self.assertEqual(ctx.exception.code, 2)
         for name in modes.names():
-            self.assertIn(name, printed)
+            self.assertIn(name, err.getvalue())
 
     def test_synthesis_exits_10_saying_its_brief_is_not_written(self):
         with tempfile.TemporaryDirectory() as d:
@@ -495,7 +495,7 @@ class WriterHandoff(unittest.TestCase):
             mock.patch("sys.stderr") as err,
         ):
             code = pipeline.main(
-                ["--source", str(root / "notes.md"), "--date", "1999-01-01", "--episode", "A", "--writer", "x", *argv]
+                ["--source", str(root / "notes.md"), "--date", "1999-01-01", "--episode", "A", "--writer", "mlx_lm", *argv]
             )
         printed = "".join(str(c.args[0]) for c in err.write.call_args_list if c.args)
         return code, printed, rendered

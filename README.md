@@ -12,24 +12,19 @@
 
 <p align="center">
   <a href="#install"><b>Install</b></a> &nbsp;|&nbsp;
+  <a href="#how-to-drive-this-repos-cli"><b>CLI</b></a> &nbsp;|&nbsp;
   <a href="#your-first-episode"><b>First episode</b></a> &nbsp;|&nbsp;
   <a href="#shows"><b>Shows</b></a> &nbsp;|&nbsp;
-  <a href="#calling-it-from-another-project"><b>From another project</b></a> &nbsp;|&nbsp;
+  <a href="#calling-it-from-an-agent-or-a-sandbox"><b>From an agent</b></a> &nbsp;|&nbsp;
   <a href="#troubleshooting"><b>Troubleshooting</b></a> &nbsp;|&nbsp;
   <a href="#reference"><b>Reference</b></a>
 </p>
 
 <br>
 
-`podgen` is a command-line tool for Apple Silicon Macs. It does three things:
+`podgen` is a command-line tool for Apple Silicon Macs, for anyone who wants a two-host audio episode made from their own material without sending it anywhere. It prints a brief for a dialogue script, checks the script you or an AI agent write against a set of gates, and renders it to wav and mp3 with two distinct voices.
 
-- `podgen write` turns your source files into a brief: the instructions, word budget and source text a writer needs for one episode.
-- `podgen run` checks the finished script and renders it to wav and mp3 with two distinct voices.
-- `podgen render` renders a script you already have.
-
-You, or an AI agent in your session, write the script from the brief. Before any audio, a set of gates checks it: its structure, formulaic AI prose, a rubric, its facts against the sources, and free memory.
-
-It renders with macOS voices, [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), or [Higgs Audio v2](https://huggingface.co/bosonai/higgs-tts-2-3b-base) with cloned voices, through [mlx-audio](https://github.com/Blaizzy/mlx-audio). Models download from Hugging Face once. After that, nothing leaves your Mac unless you ask it to fetch a URL.
+It renders with macOS voices, [Kokoro](https://huggingface.co/hexgrad/Kokoro-82M), or [Higgs Audio v2](https://huggingface.co/bosonai/higgs-tts-2-3b-base) with cloned voices, through [mlx-audio](https://github.com/Blaizzy/mlx-audio). Models download once, with `podgen download`. Renders run offline: they never contact Hugging Face or any other service.
 
 It runs on an M1 MacBook Air with 16 GB of memory, where Kokoro renders a 30-minute episode in under four minutes.
 
@@ -41,36 +36,44 @@ You need:
 - [uv](https://docs.astral.sh/uv/). Install it with `brew install uv`. It installs Python 3.12 if you don't have it.
 - `ffmpeg`, for mp3 output and for the macOS voices. Install it with `brew install ffmpeg`.
 
-Then install a release. Every release is tagged `v<version>` on the [releases page](https://github.com/thefilesareinthecomputer/podcaster/releases):
+Install a release. Every release is tagged `v<version>` on the [releases page](https://github.com/thefilesareinthecomputer/podcaster/releases):
 
 ```bash
-uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.3.0
+uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.4.0
 podgen --version
 ```
 
-podgen runs from uv's tool folder and needs no clone of this repo.
-
-Check it with a first render of the sample script that ships with podgen:
+podgen runs from uv's tool folder and needs no clone of this repo. Then fetch the default engine's model, about 390 MB, and render the sample script that ships with podgen:
 
 ```bash
-podgen render --fixture --engine kokoro
+podgen download
+podgen render --fixture
 ```
 
 1. The first run creates your default show at `~/podcasts/default`. See [Shows](#shows).
-2. It downloads Kokoro, about 390 MB, once.
-3. The wav, mp3, a copy of the script and a JSON log are written to `~/podcasts/default/out/`.
+2. The wav, mp3, a copy of the script and a JSON log are written to `~/podcasts/default/out/`.
+3. Each engine renders only this sample until it has finished one render on your Mac, so a new engine is never first tried on a full episode.
 
-Each engine renders only this sample until it has finished one render on your Mac, so a new engine is never first tried on a full episode. Kokoro is the default engine, which is why the check uses it.
+## How to drive this repo's CLI
 
-## Updating
+`podgen <command> --help` prints each command's flags, examples and exit codes. `podgen --help` lists the commands.
 
-Install the newer release over the old one:
+| Command | What it does | Touches |
+|---|---|---|
+| `podgen write` | Prints the brief for one episode: instructions, word budget, frontmatter, source text and the path to write the script to. Exits 5 until the script exists, then 0 with its path. | reads |
+| `podgen check` | Runs the four script gates (structure, slop, rubric, grounding) and prints one result per gate. Loads no model. | reads |
+| `podgen render` | Gates a script and renders it. `--fixture` renders the bundled sample. `--dry-run` runs every check and prints the planned files without rendering. | writes `<show>/out/` |
+| `podgen run` | `write`, then `render`, in one command: finds the day's script, gates it and renders it. | writes `<show>/out/` |
+| `podgen download` | Fetches the models the show's engines use (`--engine`, `--writer` to choose). `--dry-run` says what is cached. The only command that downloads models. | writes the Hugging Face cache |
+| `podgen info` | Shows the settings in effect and where each came from: the show, `PODGEN_HOME`, the cache, and per engine whether it runs here and whether its model is downloaded. | reads |
+| `podgen init <folder>` | Makes a new show folder from the template, never overwriting. `--dry-run` lists what it would create. | writes the folder |
+| `podgen shows [<parent>]` | Lists the show folders under a parent. | reads |
 
-```bash
-uv tool install --reinstall git+https://github.com/thefilesareinthecomputer/podcaster@v<version>
-```
+How to read what it prints:
 
-Your shows are outside the install, so an update never touches them.
+- **stdout** holds the result: the render's JSON log, the gate results, a script path. Add `--json` to `write`, `run`, `check`, `download` or `info` for one JSON object.
+- **stderr** holds everything said about the run: the brief, each gate's report, progress and errors.
+- **The exit code** says what happened. 0 is success, 2 a usage mistake, and every other code names one reason, listed in [Exit codes](#exit-codes). An error message ends with the next thing to do.
 
 ## Your first episode
 
@@ -79,7 +82,7 @@ podgen write --source ~/notes/project --episode A
 ```
 
 1. `podgen write` reads your sources and prints the brief to the terminal, ending with the exact path to write the script to. It exits with code 5, which means the script doesn't exist yet.
-2. Write the script to that path, by hand or with an AI agent, following the brief.
+2. Write the script to that path, by hand or with an AI agent, following the brief. `podgen check --script <that path>` runs the gates without rendering.
 3. Render it:
 
 ```bash
@@ -115,17 +118,17 @@ words: 185
 - `podgen write` prints the frontmatter block. Copy it as given.
 - `# spine:` names the question the episode answers. The rubric gate requires it.
 - Every other line is one turn: the speaker tag, a space, then the line.
-- `src/podcaster/fixtures/short.md` is a complete example, and your show's `prompts/rules.md` has the full writing rules.
+- [`src/podcaster/fixtures/short.md`](src/podcaster/fixtures/short.md) is a complete example, and your show's `prompts/rules.md` has the full writing rules.
 
 </details>
 
 ## Shows
 
-A show is a folder that holds one podcast: its settings, voices, prompts, scripts and renders. podcaster's own repo holds only code, so you can update it without touching your podcasts.
+A show is a folder that holds one podcast: its settings, voices, prompts, scripts and renders. podcaster's own code holds none of that, so you can update it without touching your podcasts.
 
 ```
 ~/podcasts/default/
-  config.toml          voices per host, speed, pauses, formats, modes, gates
+  config.toml          voices per host, speed, pauses, formats, modes, gates, model ids
   voices/voices.toml   the voices, each with its id for every engine
   prompts/             the writing rules, one persona per host, one brief per mode
   scripts/             your scripts
@@ -142,29 +145,46 @@ podgen run --show ~/podcasts/history --source ~/notes/history --episode A
 
 To make a different podcast, edit a show's prompts, voices and config. The code knows nothing about any subject or voice.
 
-## Calling it from another project
+## Calling it from an agent or a sandbox
 
 An AI agent working in another repository can make an episode from its own notes:
 
-1. `podgen write --source <notes> --episode <name>` exits with code 5 and prints the brief, the word budget, the frontmatter and the path to write.
-2. The agent writes the script to that path.
-3. `podgen run --source <notes> --episode <name>` exits with code 0 when it renders, and prints the JSON log, with the audio and script paths, to stdout.
-4. `--copy-to <folder>` also copies the mp3 and its script into the agent's own folder.
+1. `podgen write --show <show> --source <notes> --episode <name> --json` exits 5 and prints one JSON object: the target `script` path, `budget_words`, the `frontmatter` and the full `instruction`.
+2. The agent writes the script to that path. `podgen check --show <show> --script <path> --json` reports every gate at once, with the exit code of the first that failed.
+3. `podgen run --show <show> --source <notes> --episode <name>` exits 0 when it renders, and prints the JSON log, with the audio and script paths, to stdout. `--copy-to <folder>` also copies the mp3 and its script into the agent's own folder.
 
-Give each project its own show with `--show` or `$PODGEN_SHOW`. Any other exit code names the reason; see [Exit codes](#exit-codes).
+For a sandboxed run:
+
+- **No network needed.** Run `podgen download` once outside the sandbox. After that every command reads models from the local cache (`$HF_HOME`, default `~/.cache/huggingface`); grant the sandbox read access to its `hub` folder.
+- **Writes stay where you point them.** Pass `--show` (or set `PODGEN_SHOW`) to a folder the sandbox may write. Set `PODGEN_HOME` to a writable folder too: it holds podgen's machine lock and first-render markers. Runs that see different `PODGEN_HOME` folders don't share the lock, so keep one per machine where you can.
+- **A refusal says so.** A path the sandbox denies exits 14 naming the path; a GPU it denies exits 13. `podgen info` shows what the run would use.
 
 ## Troubleshooting
 
 - **`command not found: podgen`.** Run `uv tool update-shell`, which adds uv's tool folder to the PATH in your shell's startup file, then open a new terminal window.
-- **Exit code 9, "no successful render recorded".** That engine hasn't rendered on this Mac yet. Run the command the message prints, which renders the sample script, then try again.
-- **Exit code 8: free memory is too low.** Close some apps, or use a lighter engine with `--engine apple`.
-- **Exit code 2, engine unavailable.** The message says which of these it is:
+- **Exit code 13, engine unavailable.** The message says which of these it is:
+  - A model file is not downloaded. Run the `podgen download` command the message prints.
   - Your Mac has less memory than the engine needs. Higgs needs a 24 GB Mac.
   - Kokoro and Higgs found no Metal device. This happens in a sandbox that blocks the GPU, or in a headless or virtual session. Use `--engine apple`, or run outside the sandbox.
   - The apple engine cannot find `say` or `ffmpeg` on PATH.
+- **Exit code 9, "no successful render recorded".** That engine hasn't rendered on this Mac yet. Run `podgen render --fixture --engine <engine>`, then try again.
+- **Exit code 8: free memory is too low.** Close some apps, or use a lighter engine with `--engine apple`.
+- **Exit code 14, permission denied.** A sandbox or file permissions refused a path; the message names it. Point `--show`, `--out` or `PODGEN_HOME` at a folder the run may write.
+- **Exit code 15, a download failed.** Check the network and run `podgen download` again; it resumes.
 - **The macOS voices fail.** The default voices, "Evan (Enhanced)" and "Zoe (Premium)", need downloading first: **System Settings > Accessibility > Spoken Content > System Voice > Manage Voices**. Or set `apple_voice` in your show's `voices/voices.toml`.
 - **No mp3, and the log shows `"mp3": null`.** `ffmpeg` is missing. Install it with `brew install ffmpeg`.
 - **Exit code 1, "bad config", with `--show`.** That show doesn't exist yet. Run `podgen init` on the folder first.
+
+## Updating
+
+Install the newer release over the old one, then fetch any model it changed:
+
+```bash
+uv tool install --reinstall git+https://github.com/thefilesareinthecomputer/podcaster@v<version>
+podgen download
+```
+
+Your shows are outside the install, so an update never touches them.
 
 ## Reference
 
@@ -174,22 +194,22 @@ Give each project its own show with `--show` or `$PODGEN_SHOW`. Any other exit c
 |---|---|---|---|---|
 | `apple` | macOS `say` with your installed voices | any | about 1.5 GB | none |
 | `kokoro` | [`mlx-community/Kokoro-82M-bf16`](https://huggingface.co/mlx-community/Kokoro-82M-bf16), the default | 8 GB | about 3 GB | about 390 MB |
-| `higgs` | [`mlx-community/higgs-audio-v2-3B-mlx-q8`](https://huggingface.co/mlx-community/higgs-audio-v2-3B-mlx-q8), one cloned voice per host | 24 GB | about 17 GB | about 6.2 GB |
+| `higgs` | [`mlx-community/higgs-audio-v2-3B-mlx-q8`](https://huggingface.co/mlx-community/higgs-audio-v2-3B-mlx-q8) and its audio tokenizer, one cloned voice per host | 24 GB | about 17 GB | about 6.2 GB |
 
-- Pick an engine with `--engine`, or set `engine_default` in your show's `config.toml`.
-- Kokoro voices are ids such as `af_heart`, `af_nicole`, `bf_emma` or `am_adam`. The first letter is the accent (`a` American, `b` British), the second is `f` female or `m` male.
+- Pick an engine with `--engine`, or set `engine_default` in your show's `config.toml`. Fetch its model with `podgen download --engine <engine>`.
+- Kokoro voices are ids such as `af_heart`, `af_nicole`, `bf_emma` or `am_adam`. The first letter is the accent (`a` American, `b` British), the second is `f` female or `m` male. `podgen download` fetches every Kokoro voice.
 - Higgs clones each host from a clean mono clip of 5 to 15 seconds that you record. Put the clip in the show's `voices/` folder, then set `higgs_ref_audio` to its file name and `higgs_ref_text` to its exact transcript in `voices/voices.toml`.
 - Kokoro reads punctuation as pacing. An ellipsis is the longest pause, a comma or spaced hyphen a short one, and markdown symbols are read aloud.
 
-[docs/benchmarks.md](docs/benchmarks.md) has measured render times.
+[docs/benchmarks.md](docs/benchmarks.md) has measured render times. [docs/engines/moss-ttsd.md](docs/engines/moss-ttsd.md) specifies a dialogue engine that is not built yet.
 
 ### Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | rendered |
+| 0 | success |
 | 1 | bad script or config |
-| 2 | engine unavailable on this Mac, or a command-line usage error |
+| 2 | usage error: an unknown flag, a missing argument, or a value outside its choices |
 | 3 | slop gate failed: formulaic AI prose |
 | 4 | no usable source |
 | 5 | no script yet: write it and rerun, or the writer could not produce one |
@@ -200,6 +220,12 @@ Give each project its own show with `--show` or `$PODGEN_SHOW`. Any other exit c
 | 10 | the mode cannot run (`synthesis` and `study-review` have no brief yet) |
 | 11 | another podgen run is using the machine |
 | 12 | structure gate failed |
+| 13 | engine unavailable: a Mac with too little installed memory (8 is free memory), no Metal device, a missing tool, or a model not downloaded |
+| 14 | a path podgen must read or write is denied (permissions or a sandbox) |
+| 15 | a model download failed or could not start (network, a refused repo, or `HF_HUB_OFFLINE` set) |
+| 16 | unexpected fault; set `PODGEN_DEBUG=1` for the traceback, and report it |
+| 130 | interrupted with Ctrl-C |
+| 141 | the reader of stdout went away, as when the output is piped into `head` |
 
 The gates run in this order: structure, slop, rubric, grounding, memory, first render. [docs/gates.md](docs/gates.md) explains each one and its bypass flag, such as `--allow-slop` for a verbatim quote.
 
@@ -214,29 +240,39 @@ The gates run in this order: structure, slop, rubric, grounding, memory, first r
 | `--mode`, `--format`, `--length`, `--focus` | `write`, `run` | the kind, shape and length of the episode |
 | `--fetch` | `write`, `run` | allow `.url` sources to be fetched |
 | `--writer <name>` | `write`, `run` | `manual` (default) or `mlx_lm` |
-| `--engine <name>` | `run`, `render` | `apple`, `kokoro` or `higgs` |
-| `--show <folder>` | `write`, `run`, `render` | the show to use |
+| `--script <path>`, `--fixture` | `check`, `render` | the script to use, or the bundled sample |
+| `--engine <name>` | `run`, `render`, `download` | `apple`, `kokoro` or `higgs` |
+| `--show <folder>` | every command but `init`, `shows` | the show to use |
 | `--copy-to <folder>` | `run`, `render` | also copy the audio and script here |
 | `--out <folder>` | `render` | write the render here instead of the show's `out/` |
 | `--name <stem>` | `render` | the output file name, without extension |
 | `--keep-turns` | `render` | keep the per-turn wavs |
-| `--first-render-ok` | `render` | skip the first-render check for this engine |
+| `--first-render-ok` | `run`, `render` | skip the first-render check for this engine |
+| `--dry-run`, `-n` | `run`, `render`, `download`, `init` | check and plan, change nothing |
+| `--json` | `write`, `run`, `check`, `download`, `info` | one JSON object on stdout |
 
-`podgen <command> --help` lists every option.
+| Variable | What it sets |
+|---|---|
+| `PODGEN_SHOW` | the show when `--show` is not given |
+| `PODGEN_HOME` | podgen's own state: the machine lock and first-render markers, default `~/.podcaster` |
+| `PODGEN_DEBUG` | `1` prints the traceback of an unexpected fault |
+| `HF_HOME` | the Hugging Face cache `download` fills and renders read, default `~/.cache/huggingface` |
 
 ### Memory
 
-Only one `podgen` run uses the machine at a time; a second one exits with code 11 instead of loading another model. Before any audio, `podgen` checks that the engine's estimated memory plus 1 GB is free, and stops with code 8 if it isn't. Each turn streams to disk, so a long episode uses no more memory than a short one.
+Only one `podgen` run loads a model at a time; a second one exits with code 11 instead of loading another. Before any audio, `podgen` checks that the engine's estimated memory plus 1 GB is free, and stops with code 8 if it isn't. Each turn streams to disk, so a long episode uses no more memory than a short one.
 
-### Privacy
+### Privacy and network
 
-- **Network:** after the models download, `podgen` makes no network requests unless you pass `--fetch`.
+- **Renders and writers are offline.** They load models from the local cache with Hugging Face's offline switch held on for the whole process, so they never ask huggingface.co whether a newer model exists, and a model that is missing is refused rather than fetched.
+- **Two commands use the network, only when you run them:** `podgen download` fetches models from `mlx-community/` on Hugging Face (weights, configs and tokenizer files; never Python files or pickles), and `--fetch` downloads the links in `.url` sources.
+- **No telemetry.** podgen sends none, and sets `HF_HUB_DISABLE_TELEMETRY=1` for the libraries it loads.
 - **Your material:** sources, scripts and renders stay in your show folder. Each render's JSON log records the source paths.
 - **The writer:** the default `manual` writer sends nothing anywhere. If an AI agent writes your script, the brief goes wherever that agent sends its messages.
 
 ### Local writer (experimental)
 
-`uv tool install --reinstall 'podcaster[mlx_lm] @ git+https://github.com/thefilesareinthecomputer/podcaster@v<version>'` adds `mlx_lm`, which writes the script on your Mac with a 4-bit model. Select it with `--writer mlx_lm`. It needs a 24 GB Mac with about 19 GB free, and its scripts are not yet good enough to replace writing them yourself.
+`uv tool install --reinstall 'podcaster[mlx_lm] @ git+https://github.com/thefilesareinthecomputer/podcaster@v<version>'` adds `mlx_lm`, which writes the script on your Mac with a 4-bit model. Fetch the model with `podgen download --writer mlx_lm` and select it with `--writer mlx_lm`. It needs a 24 GB Mac with about 19 GB free, and its scripts are not yet good enough to replace writing them yourself.
 
 ### Development
 
@@ -247,7 +283,7 @@ uv run python -m unittest discover -s tests -v
 
 Every pull request into `main` is a release. Raise the version in the PR with `uv version --bump patch` (or `minor`, `major`), which updates `pyproject.toml` and `uv.lock` together; CI refuses a PR that doesn't. After the merge and a passing test run, CI tags `v<version>` and publishes the wheel to the releases page. Dependabot PRs are exempt and ship in the next release.
 
-The tests never download a model, render audio, or touch `~/podcasts` or `~/.podcaster`. The code is in `src/podcaster/`: `cli.py` is the command, `pipeline.py` writes, `render.py` gates and renders, and `paths.py` decides where everything lives. Engines, writers and modes each have a registry folder, and `template/` is what `podgen init` copies.
+The tests never download a model, render audio, or touch `~/podcasts` or `~/.podcaster`. The code is in `src/podcaster/`: `cli.py` is the command, `pipeline.py` writes, `render.py` gates and renders, `download.py` fetches models, `exits.py` holds the exit codes, and `paths.py` decides where everything lives. Engines, writers and modes each have a registry folder, and `template/` is what `podgen init` copies.
 
 ## Contributing
 

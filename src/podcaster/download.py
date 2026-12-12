@@ -1,0 +1,174 @@
+"""Download the models a show's engines and writer load, into the local Hugging Face cache.
+
+This is the only command that reaches the network for models. Renders and the mlx_lm writer
+load from the cache with Hugging Face held offline, so they never ask huggingface.co
+anything; run this once per model, and again after changing a model id in config.toml.
+
+With no --engine and no --writer it fetches what the show's hosts render with. Only
+`mlx-community/` repos are fetched. Weights, configs and tokenizer files are fetched;
+Python files and pickles (`*.py`, `*.pth`) are not, so nothing executable comes down.
+
+Writes: the Hugging Face cache ($HF_HOME/hub, default ~/.cache/huggingface/hub).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+
+from podcaster import engines, exits, guard, render
+
+EXAMPLES = """examples:
+  podgen download                          # what this show's hosts render with
+  podgen download --engine kokoro --dry-run
+  podgen download --engine higgs --writer mlx_lm --json
+
+stdout: one line per repo, `<repo> <status> <path>`, status cached, downloaded, would
+download or failed; with --json one object with a `repos` list. Progress goes to stderr.
+Each request times out after $HF_HUB_DOWNLOAD_TIMEOUT seconds (huggingface_hub's default 10).
+"""
+
+# mlx-audio's own default patterns, minus code and pickles: mlx-audio and mlx-lm bring their
+# own model code, and a `.py` or `.pth` from a model repo is something to run, not to load.
+ALLOW_PATTERNS = ["*.json", "*.safetensors", "*.model", "*.tiktoken", "*.txt", "*.jinja", "*.jsonl", "*.yaml", "*.npz"]
+TRUTHY = {"1", "true", "yes", "on"}
+
+
+def build_parser(prog: str = "podgen download") -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(
+        prog=prog,
+        description=__doc__,
+        epilog=f"{EXAMPLES}\n{exits.help_table('download')}",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        allow_abbrev=False,
+    )
+    ap.add_argument(
+        "--engine",
+        action="append",
+        choices=list(engines.ENGINES),
+        help="an engine whose models to fetch; repeat for more (default: the engines the show's hosts use)",
+    )
+    ap.add_argument("--writer", choices=["mlx_lm"], help="also fetch this writer's [writer] model")
+    render.add_show_choice(ap)
+    ap.add_argument("-n", "--dry-run", action="store_true", help="say what is cached and what would download; fetch nothing")
+    ap.add_argument("--json", action="store_true", help="write one JSON object to stdout")
+    return ap
+
+
+def wanted(cfg: dict, engine_names: list[str] | None, writer: str | None) -> list[tuple[str, str]]:
+    """(repo, what it is for) pairs, in a stable order, each repo once."""
+    names = engine_names or list(dict.fromkeys(render.host_engines(cfg, None).values()))
+    pairs: list[tuple[str, str]] = []
+    for name in names:
+        spec = engines.ENGINES[name]
+        if not spec.default_model:
+            continue
+        pairs.append((engines.model_id(name, cfg), f"engine {name}"))
+        pairs += [(repo, f"engine {name}") for repo in spec.extra_repos]
+    if writer:
+        repo = cfg.get("writer", {}).get(f"{writer}_model")
+        if not repo:
+            raise KeyError(f"[writer] {writer}_model is not set in config.toml")
+        pairs.append((repo, f"writer {writer}"))
+    seen: dict[str, str] = {}
+    for repo, why in pairs:
+        seen.setdefault(repo, why)
+    return list(seen.items())
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if os.environ.get("HF_HUB_OFFLINE", "").strip().lower() in TRUTHY and not args.dry_run:
+        print(
+            "download: HF_HUB_OFFLINE is set in this environment, so nothing can be fetched; "
+            "unset it for this command (renders hold themselves offline either way)",
+            file=sys.stderr,
+        )
+        return exits.DOWNLOAD_FAILED
+    cfg = render.open_config(args.config, args.show, "download")
+    if isinstance(cfg, int):
+        return cfg
+    try:
+        repos = wanted(cfg, args.engine, args.writer)
+    except KeyError as e:
+        print(f"bad config: {e.args[0]}", file=sys.stderr)
+        return exits.BAD_INPUT
+    outside = [r for r, _ in repos if not r.startswith(guard.MODEL_NAMESPACE)]
+    if outside:
+        print(
+            f"bad config: {outside[0]} is outside {guard.MODEL_NAMESPACE}; only {guard.MODEL_NAMESPACE}* "
+            "models are fetched, and changing that is an ask-first decision in AGENTS.md",
+            file=sys.stderr,
+        )
+        return exits.BAD_INPUT
+    if not repos:
+        print("download: nothing to fetch; the engines selected use no model (apple uses macOS voices)", file=sys.stderr)
+        return print_result(args, [], cache_dir=None)
+
+    # Read once, at import: progress bars only on a terminal.
+    if not sys.stderr.isatty():
+        os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+    os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    from huggingface_hub import constants, snapshot_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    results = []
+    failed = 0
+    for repo, why in repos:
+        entry = {"repo": repo, "for": why, "status": "", "path": None}
+        try:
+            entry["path"] = snapshot_download(repo, allow_patterns=ALLOW_PATTERNS, local_files_only=True)
+            entry["status"] = "cached"
+        except LocalEntryNotFoundError:
+            entry["status"] = "would download"
+        if not args.dry_run and entry["status"] != "cached":
+            print(f"download: fetching {repo} ({why})", file=sys.stderr)
+        if not args.dry_run:
+            # Also for a cached repo: a partial earlier download is completed, and a current
+            # one costs one metadata request per file.
+            try:
+                entry["path"] = snapshot_download(repo, allow_patterns=ALLOW_PATTERNS)
+                entry["status"] = "downloaded" if entry["status"] != "cached" else "cached"
+            except Exception as e:  # noqa: BLE001 - every failure is reported by name and counted
+                entry["status"] = "failed"
+                entry["error"] = f"{type(e).__name__}: {e}"
+                print(f"download: {repo} failed: {entry['error']}", file=sys.stderr)
+                failed += 1
+        results.append(entry)
+    code = print_result(args, results, cache_dir=constants.HF_HUB_CACHE)
+    if failed:
+        done = len(results) - failed
+        print(
+            f"download: {failed} of {len(results)} repo(s) failed and {done} succeeded; "
+            "check the network and rerun, which resumes",
+            file=sys.stderr,
+        )
+        return exits.DOWNLOAD_FAILED
+    return code
+
+
+def print_result(args: argparse.Namespace, results: list[dict], cache_dir: str | None) -> int:
+    if args.json:
+        print(json.dumps({"dry_run": args.dry_run, "hf_cache": cache_dir, "repos": results}, indent=2))
+    else:
+        for entry in results:
+            print(f"{entry['repo']} {entry['status']} {entry['path'] or '-'}")
+    return exits.OK
+
+
+def cached(repo: str) -> str | None:
+    """The local snapshot path for `repo`, or None. Reads the cache only."""
+    os.environ.update(engines.OFFLINE_ENV)
+    from huggingface_hub import snapshot_download
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    try:
+        return snapshot_download(repo, allow_patterns=ALLOW_PATTERNS, local_files_only=True)
+    except LocalEntryNotFoundError:
+        return None
+
+
+if __name__ == "__main__":
+    sys.exit(main())

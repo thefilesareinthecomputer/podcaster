@@ -4,6 +4,10 @@ Every render runs these checks in order before any audio is produced.
 Each has its own exit code and its own bypass flag.
 A bypass is recorded in the render's JSON log.
 
+The first four read only the script, its config and its sources.
+`podgen check` runs those four alone, with no model and no lock, and reports every one even after one fails.
+`podgen render --dry-run` runs all six and prints the planned files without rendering.
+
 | # | gate | checks | exit | bypass |
 |---|---|---|---|---|
 | 1 | structure | hosts, turn share, turn length, banned artifacts | 12 | `--allow-structure-fail` |
@@ -95,7 +99,7 @@ Until an engine has completed one render on this machine,
 it renders only the packaged fixture, `src/podcaster/fixtures/short.md` (`podgen render --fixture`).
 The refusal message prints the exact command to render it.
 
-A completed render writes `~/.podcaster/first-render-ok/<engine>` with the date and the script.
-The marker is per engine and shared by every show on the machine,
+A completed render writes `$PODGEN_HOME/first-render-ok/<engine>` (default `~/.podcaster/first-render-ok/<engine>`) with the date and the script.
+The marker is per engine and shared by every show that sees the same `PODGEN_HOME`,
 so a Kokoro success does not clear Higgs.
 Delete the marker to put an engine back behind the gate.

@@ -1044,7 +1044,7 @@ wheels = [
 
 [[package]]
 name = "podcaster"
-version = "0.3.0"
+version = "0.4.0"
 source = { editable = "." }
 dependencies = [
     { name = "en-core-web-sm" },
