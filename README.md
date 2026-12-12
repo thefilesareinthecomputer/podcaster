@@ -50,7 +50,7 @@ git checkout v0.4.0
 uv tool install --reinstall .
 ```
 
-Either way podgen runs from its own copy in uv's tool folder, so the clone can change or move without affecting it. Don't add `-e`: an editable install runs from the clone instead. Then fetch the default engine's model, about 390 MB, and render the sample script that ships with podgen:
+Either way podgen runs from its own copy in uv's tool folder, so the clone can change or move without affecting it. Don't add `-e`: an editable install runs from the clone, so a branch switch, an edit or a moved folder changes or breaks the tool, and agent harnesses that sandbox their tools refuse it. Then fetch the default engine's model, about 390 MB, and render the sample script that ships with podgen:
 
 ```bash
 podgen download
