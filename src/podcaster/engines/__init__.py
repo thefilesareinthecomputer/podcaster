@@ -38,6 +38,8 @@ class EngineSpec:
     extra_repos: tuple[str, ...] = ()
 
 
+HIGGS_CODEC_REPO = "mlx-community/higgs-audio-v2-tokenizer"
+
 ENGINES: dict[str, EngineSpec] = {
     "apple": EngineSpec("apple", "podcaster.engines.apple", 0, "macOS `say`, installed Apple neural voices", 0.5),
     "kokoro": EngineSpec(
@@ -56,7 +58,7 @@ ENGINES: dict[str, EngineSpec] = {
         16.0,
         default_model="mlx-community/higgs-audio-v2-3B-mlx-q8",
         # mlx-audio's Higgs loader pulls its audio codec from this repo on every load.
-        extra_repos=("mlx-community/higgs-audio-v2-tokenizer",),
+        extra_repos=(HIGGS_CODEC_REPO,),
     ),
 }
 
@@ -81,9 +83,36 @@ def hold_offline() -> None:
         )
 
 
+# The commit of each default model repo podgen runs. `podgen download` fetches exactly these and
+# every load asks for them, so an update to a model repo never changes a render; a new commit
+# arrives only with a podgen release that changes this table.
+PINNED_REVISIONS = {
+    # rendered and tested on 2026-12-11
+    "mlx-community/Kokoro-82M-bf16": "a71e4d38b236d968966a2002c4c895dbd12b1c3c",
+    # each repo's main on 2026-12-12; the first Higgs render on a 24 GB Mac confirms them
+    "mlx-community/higgs-audio-v2-3B-mlx-q8": "cada83e51fe3f49186b51738599827d6fc7850f6",
+    HIGGS_CODEC_REPO: "175578e703e743eb93f5bdcb0e695892521d7734",
+    # the template's [writer] mlx_lm_model, main on 2026-12-12
+    "mlx-community/Qwen3.8-27B-OptiQ-4bit": "d14b2bd031a6017cb36e1946ccb4f92f10b85a78",
+}
+
+
 def model_id(name: str, cfg: dict) -> str:
     """The repo this engine loads: `render.<name>_model` in the show's config, else the default."""
     return cfg.get("render", {}).get(f"{name}_model") or ENGINES[name].default_model
+
+
+def pinned(repo: str, configured: str | None = None) -> str | None:
+    """The commit to fetch and load for `repo`: the config's own revision, else podgen's pin.
+
+    None means nobody pinned it, which `podgen download` refuses (a config naming its own
+    model must name its commit too)."""
+    return configured or PINNED_REVISIONS.get(repo)
+
+
+def model_revision(name: str, cfg: dict) -> str | None:
+    """The commit of this engine's model: `render.<name>_revision`, else podgen's pin."""
+    return pinned(model_id(name, cfg), cfg.get("render", {}).get(f"{name}_revision"))
 
 
 def not_downloaded(engine: str, error: Exception) -> EngineUnavailable:
@@ -110,9 +139,9 @@ def mlx_load_model(engine: str):
     except ImportError as e:
         raise EngineUnavailable(f"{engine} needs mlx with a Metal device and it could not load here: {e}") from e
 
-    def load(repo: str):
+    def load(repo: str, revision: str | None = None):
         try:
-            return load_model(repo)
+            return load_model(repo, revision=revision)
         except LocalEntryNotFoundError as e:
             raise not_downloaded(engine, e) from e
 
