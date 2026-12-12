@@ -44,15 +44,13 @@ uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.5.0
 podgen --version
 ```
 
-From a clone, install the release tag straight out of it. The checkout and any work in it stay as they are:
+From a clone, install the release tag straight out of it. Run this inside the clone; the checkout and any work in it stay as they are:
 
 ```bash
-CLONE="$HOME/podcaster"   # where you cloned it
-git -C "$CLONE" fetch --tags
-C="$(mktemp)"            # a private temp file for the release's pins
-git -C "$CLONE" show v0.5.0:constraints.txt > "$C"
-uv tool install --reinstall "git+file://$CLONE@v0.5.0" -c "$C" && rm "$C"
+c="$(mktemp)" && git fetch --tags && git show v0.5.0:constraints.txt > "$c" && uv tool install --reinstall "git+file://$PWD@v0.5.0" -c "$c"; rm -f "$c"
 ```
+
+The release's pins go to a private temp file, each step runs only if the one before it worked, and the temp file is removed either way.
 
 - **Either way podgen runs from its own copy** in uv's tool folder, so the clone can change or move without affecting it.
 - **podgen runs only on a Mac with Apple Silicon.** On anything else every command refuses at startup with exit 17 and says why; `--help` and `--version` still answer.
@@ -201,7 +199,7 @@ uv tool install --reinstall git+https://github.com/thefilesareinthecomputer/podc
 podgen download
 ```
 
-- **From a clone**, run the clone lane's three commands with the new tag.
+- **From a clone**, run the clone lane's command with the new tag.
 - **To roll back**, run the same command with an older tag.
 - **`uv tool upgrade` does not update podgen.** A tag never moves, so it reports nothing to upgrade.
 - **Always pass `-c`.** A reinstall without it silently drops every pin and picks the newest libraries.
@@ -319,7 +317,7 @@ The repo follows the uv tools SOP: one uv version (0.13.13, pinned in CI and in 
 2. Do the manual release checks (a fixture render on this Mac) and record them in the release PR.
 3. Open the PR from `develop` into `main`. CI requires a final version higher than `main`'s and a current `constraints.txt`.
 4. Merge it with a merge commit and the subject `Release: v<version> <summary>`, never squash or rebase.
-5. After the tests pass, CI tags `v<version>` and publishes the release.
+5. After the tests pass, CI tags `v<version>` and publishes the release. Release tags are protected: none can be deleted, moved or force-updated.
 6. Back on `develop`, bump to the next dev version.
 
 An urgent fix takes the same route. Revert or finish unready work on `develop`, fix it there, and release at once.
