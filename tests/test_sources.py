@@ -158,10 +158,10 @@ class Symlinks(unittest.TestCase):
     def test_a_symlinked_source_is_not_read(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            secret = root / "secret.txt"
-            secret.write_text("a private key would be here\n")
+            link_target = root / "secret.txt"
+            link_target.write_text("a private key would be here\n")
             (root / "real.md").write_text("real material\n")
-            (root / "notes.md").symlink_to(secret)
+            (root / "notes.md").symlink_to(link_target)
             self.assertFalse(sources.readable_file(root / "notes.md"))
             names = [p.name for p in sources.source_files(root)]
         self.assertEqual(names, ["real.md", "secret.txt"])  # the link itself is gone

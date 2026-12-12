@@ -1,7 +1,7 @@
 # Engine spec: MOSS-TTSD (not built)
 
 Status: specified 2026-12-11 and stubbed in `src/podcaster/engines/moss_ttsd.py`, which is not
-registered. The first download and test run happen on the 24 GB+ desktop; a 16 GB laptop is too small.
+registered. The first download and test run happen on the Studio (a 64 GB Mac); a 16 GB Mac is too small.
 
 ## Why
 
@@ -49,25 +49,44 @@ The registry today assumes one call per turn: `render_turn(text, voice, out_wav,
 `stitch()` joins the turns with the gap plan. MOSS-TTSD renders a whole dialogue per call.
 
 - **A second engine capability.** An engine module may define
-  `render_dialogue(turns, voices, out_wav, sample_rate, model_id, hosts) -> Path`. The render
-  calls it when the engine defines it and both hosts use that engine. Otherwise it renders turn
-  by turn as now. No other engine changes.
-- **Chunking.** One call per script section (the `# q:` outline splits it), so one call never
-  runs past the model's length limit and a failure costs one section. Sections are stitched with
-  the existing gap plan's section gap.
+  `render_dialogue(turns, voices, out_wav, sample_rate, model_id, revision, hosts) -> Path`.
+  - `turns` is a list of `script_format.Turn`, `voices` maps `S1`/`S2` to `voice_for()`'s
+    value, `hosts` is the config's host tables, and `revision` is the pinned commit.
+  - It writes 16-bit mono wav at the model's own rate, like `render_turn`, and render.py calls
+    it with stdout sent to stderr, as it does `render_turn`.
+  - The render calls it only when the engine defines it and both hosts use that engine. A
+    render that mixes engines across hosts renders turn by turn as now. No other engine changes.
+- **Chunking.** One call per script section, where each `# q:` line starts a section
+  (`script_format.section_starts`), so a failure costs one section.
+  - A script with no `# q:` lines is one call. The model's length limit is measured in step 4
+    of the runbook, and a longer section is split at a turn boundary.
+  - Sections are joined with the gap plan's `section_ms` (`[render.gaps]` in config.toml).
+    Inside one call the model sets its own turn timing.
 - **Voices.** Each host needs a reference clip and its transcript, like Higgs:
-  `moss_ref_audio` and `moss_ref_text` in `voices/voices.toml`, confined to the show folder by
-  `load_config` like `higgs_ref_audio`.
-- **Registry entry.** `min_memory_gb` 24 until measured, and `resident_gb` from the first
-  measured fixture render on the desktop, rounded up. `default_model` and `extra_repos` (the
-  tokenizer) feed `podgen download`.
+  `moss_ref_audio` and `moss_ref_text` in `voices/voices.toml`. render.py handles
+  `higgs_ref_audio` in two places, the confinement in `load_config` and the `voices/` prefix
+  in `load_voice_pool`, and both need the moss key added.
+- **Registry entry.** `min_memory_gb` 24 until measured; `resident_gb` from the first measured
+  fixture render on the Studio, rounded up to the next whole GB. `default_model` and
+  `extra_repos` (the tokenizer) feed `podgen download`.
+- **Pins.** The model and the tokenizer each get an entry in `engines.PINNED_REVISIONS`.
+  - `podgen download` points each repo's `refs/main` at its pin, so mlx-audio's by-name
+    tokenizer load gets the pinned files, as it does for the Higgs codec.
+  - `download.py` and `load_config` refuse any repo outside `mlx-community/`. The namespace
+    ruling decides whether that check gains an exception or the models get `mlx-community/`
+    conversions.
+  - A build whose files sit in a subfolder (`mlx-int8/`) also needs `mlx_load_model` to load
+    from that folder of the snapshot, which it cannot do today.
 - **Gates.** Unchanged, since the gates check only the script.
 - **Offline.** It loads through `engines.mlx_load_model`, so it never reaches the network, and a
-  missing model or tokenizer is refused naming `podgen download --engine moss_ttsd`.
+  missing model is refused naming `podgen download --engine moss_ttsd`. A missing tokenizer
+  fails inside mlx-audio's own load, and turning that into the same refusal is part of the build.
+- **Before the ruling.** `render_dialogue` dispatch in render.py, the moss voice keys and their
+  tests need no model and no download, so they can be built on the Air first.
 
-## Desktop runbook
+## Runbook on the Studio (the 64 GB Mac)
 
-1. Pull `main` and install the release: `uv tool install --reinstall git+...@v<version>`.
+1. Install the latest release with the README's Install commands, `-c` included.
 2. Get the namespace ruling. Then fetch the chosen model and tokenizer: scan them, and put
    them in the Hugging Face cache.
 3. Build `render_dialogue` in `moss_ttsd.py` and register the engine with `min_memory_gb=24`.
