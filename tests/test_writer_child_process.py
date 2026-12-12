@@ -53,6 +53,16 @@ class Payload(unittest.TestCase):
         self.assertIn("mlx_lm_model", str(ctx.exception))
 
 
+class Offline(unittest.TestCase):
+    def test_a_hub_already_imported_online_refuses_the_writer(self):
+        from podcaster import engines
+
+        with mock.patch.object(mlx_lm, "hold_offline", side_effect=engines.EngineUnavailable("imported online")):
+            with self.assertRaises(writers.WriterUnavailable) as ctx:
+                mlx_lm.generate_script(writers.Brief(), "", 100, "mlx-community/x", {})
+        self.assertIn("imported online", str(ctx.exception))
+
+
 class ChildFailures(unittest.TestCase):
     def test_a_nonzero_exit_is_a_writer_failure_not_a_crash(self):
         with mock.patch.object(mlx_lm.subprocess, "run") as run:

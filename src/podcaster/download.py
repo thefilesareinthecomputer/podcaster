@@ -5,10 +5,14 @@ load from the cache with Hugging Face held offline, so they never ask huggingfac
 anything; run this once per model, and again after changing a model id in config.toml.
 
 With no --engine and no --writer it fetches what the show's hosts render with. Only
-`mlx-community/` repos are fetched. Weights, configs and tokenizer files are fetched;
-Python files and pickles (`*.py`, `*.pth`) are not, so nothing executable comes down.
+`mlx-community/` repos are fetched, each at a fixed 40-character commit: podgen's pin for its
+default models, or `<engine>_revision` beside a model the show names itself. Weights,
+configs and tokenizer files are fetched; Python files and pickles (`*.py`, `*.pth`) are not,
+so nothing executable comes down.
 
-Writes: the Hugging Face cache ($HF_HOME/hub, default ~/.cache/huggingface/hub).
+Writes: the Hugging Face cache ($HF_HOME/hub, default ~/.cache/huggingface/hub), including
+each fetched repo's refs/main, which is pointed at the pinned commit. Another tool on this Mac
+that loads the same repo by name offline gets that commit too.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 
 from podcaster import engines, exits, guard, render
@@ -34,6 +39,7 @@ Each request times out after $HF_HUB_DOWNLOAD_TIMEOUT seconds (huggingface_hub's
 # own model code, and a `.py` or `.pth` from a model repo is something to run, not to load.
 ALLOW_PATTERNS = ["*.json", "*.safetensors", "*.model", "*.tiktoken", "*.txt", "*.jinja", "*.jsonl", "*.yaml", "*.npz"]
 TRUTHY = {"1", "true", "yes", "on"}
+COMMIT = re.compile(r"[0-9a-f]{40}")
 
 
 def build_parser(prog: str = "podgen download") -> argparse.ArgumentParser:
@@ -79,10 +85,12 @@ def wanted(cfg: dict, engine_names: list[str] | None, writer: str | None) -> lis
         triples.append((repo, f"writer {writer}", engines.pinned(repo, wcfg.get(f"{writer}_revision")), f"[writer] {writer}_revision"))
     seen: dict[str, tuple[str, str]] = {}
     for repo, why, revision, key in triples:
-        if revision is None:
+        if revision is None or not COMMIT.fullmatch(revision):
+            # A branch or tag name would undo the pin, and refs/main must hold a commit.
+            found = "none" if revision is None else repr(revision)
             raise KeyError(
-                f"{repo} has no pinned commit; set {key} in config.toml to the commit to fetch "
-                "(a full hash from the repo's history on Hugging Face)"
+                f"{repo} needs a pinned commit, and {key} is {found}; set it to the full 40-character "
+                "commit hash to fetch, from the repo's history on Hugging Face"
             )
         seen.setdefault(repo, (why, revision))
     return [(repo, why, revision) for repo, (why, revision) in seen.items()]

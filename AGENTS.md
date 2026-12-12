@@ -27,8 +27,8 @@ layer. No subject names, personal references, voice ids or prompt text in code.
   `uv sync`, then `uv run python -m unittest discover -s tests -v`.
 - Users install a tagged release with a regular `uv tool install git+...@v<version>`, never an
   editable install, so nothing at run time may depend on the source tree.
-- The repo follows the uv tools SOP (agent-one's `tasks/SOP-uv-tools.md`, to become a
-  `~/.agents` standard); the README's Development section has the commands.
+- Branches, versions and releases follow these rules; the README's Development section has
+  the commands.
   - Work lands on `develop`, the default branch, by pull request.
   - `develop` carries a dev version (`X.Y.Z.devN`); CI's `dev-version` job refuses one without it.
   - `main` changes only by a release PR from `develop`: `uv version --bump stable`, CHANGELOG's

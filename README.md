@@ -49,8 +49,9 @@ From a clone, install the release tag straight out of it. The checkout and any w
 ```bash
 CLONE="$HOME/podcaster"   # where you cloned it
 git -C "$CLONE" fetch --tags
-git -C "$CLONE" show v0.5.0:constraints.txt > /tmp/podgen-constraints.txt
-uv tool install --reinstall "git+file://$CLONE@v0.5.0" -c /tmp/podgen-constraints.txt
+C="$(mktemp)"            # a private temp file for the release's pins
+git -C "$CLONE" show v0.5.0:constraints.txt > "$C"
+uv tool install --reinstall "git+file://$CLONE@v0.5.0" -c "$C" && rm "$C"
 ```
 
 - **Either way podgen runs from its own copy** in uv's tool folder, so the clone can change or move without affecting it.
