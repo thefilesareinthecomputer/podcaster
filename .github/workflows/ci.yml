@@ -1,9 +1,12 @@
 name: ci
 
-# Every pull request into main is a release. The version job makes the PR raise the version
-# in pyproject.toml; after the merge, the release job tags v<version> and publishes the wheel
-# and sdist once the tests pass. Install a release with:
-#   uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v<version>
+# Work lands on develop, which carries the next version as a dev release (X.Y.Z.devN); the
+# dev-version job holds every PR into develop to that. main changes only by a release PR from
+# develop: the version job makes it a final version higher than main's with a current
+# constraints.txt, and after the merge the release job tags v<version> and publishes it once
+# the tests pass. Install a release with:
+#   uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v<version> \
+#     -c https://raw.githubusercontent.com/thefilesareinthecomputer/podcaster/v<version>/constraints.txt
 
 on:
   push:
@@ -19,6 +22,10 @@ concurrency:
   # Never cancel a run on main: it may be partway through publishing a release.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+env:
+  # The one uv this repo locks and builds with; pyproject's [tool.uv] required-version covers it.
+  UV_VERSION: "0.13.13"
+
 jobs:
   test:
     # mlx and the apple engine need macOS on Apple Silicon.
@@ -32,6 +39,7 @@ jobs:
 
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: ${{ env.UV_VERSION }}
           enable-cache: true
 
       - name: Install
@@ -40,13 +48,22 @@ jobs:
       - name: Test
         run: uv run python -m unittest discover -s tests -v
 
+  dev-version:
+    # develop never carries a final version, so a build from it is never mistaken for a release.
+    if: github.event_name == 'pull_request' && github.base_ref == 'develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The version is a dev release
+        run: python3 .github/scripts/version_bump.py check-dev pyproject.toml
+
   version:
-    # Dependabot cannot raise the version, so its PRs are exempt; a dependabot merge ships in
-    # the next release, and the release job says so on main.
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.base_ref == 'main' &&
-      github.event.pull_request.user.login != 'dependabot[bot]'
+    # Every PR into main is a release.
+    if: github.event_name == 'pull_request' && github.base_ref == 'main'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -55,7 +72,7 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      - name: The version is higher than main's
+      - name: A final version, higher than main's
         env:
           BASE_REF: ${{ github.base_ref }}
         run: |
@@ -63,12 +80,14 @@ jobs:
           python3 .github/scripts/version_bump.py check "$RUNNER_TEMP/base-pyproject.toml" pyproject.toml
 
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
 
-      # `uv tool install` ignores uv.lock, so each release ships constraints.txt, the lock as
-      # pinned versions, and the README installs with -c. A release must carry a current one.
+      # `uv tool install` ignores uv.lock, so each release carries constraints.txt, the lock's
+      # run-time pins, and both install lanes pass it with -c. A release must carry a current one.
       - name: constraints.txt matches uv.lock
         run: |
-          uv export --format requirements-txt --no-hashes --no-emit-project --all-extras --no-header --quiet -o "$RUNNER_TEMP/constraints.txt"
+          uv export --format requirements-txt --no-hashes --no-dev --no-emit-project --all-extras --no-header --quiet -o "$RUNNER_TEMP/constraints.txt"
           if ! diff -u constraints.txt "$RUNNER_TEMP/constraints.txt"; then
             echo "::error::constraints.txt is out of date with uv.lock. Regenerate it with the uv export command in the README's Development section and commit it."
             exit 1
@@ -88,35 +107,24 @@ jobs:
           fetch-depth: 0
 
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: ${{ env.UV_VERSION }}
 
       - name: Decide
         id: decide
-        env:
-          GH_TOKEN: ${{ github.token }}
-          SHA: ${{ github.sha }}
         run: |
           version="$(python3 .github/scripts/version_bump.py show pyproject.toml)"
           tag="v${version}"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
-          if ! git rev-parse -q --verify "refs/tags/${tag}" > /dev/null; then
-            echo "release=true" >> "$GITHUB_OUTPUT"
-            exit 0
+          if git rev-parse -q --verify "refs/tags/${tag}" > /dev/null; then
+            echo "::error::${tag} is already released, so this push to main is not a release. main changes only by a release PR from develop that raises the version (uv version --bump stable)."
+            exit 1
           fi
-          author="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${SHA}/pulls" --jq '.[0].user.login // ""')"
-          if [ "${author}" = "dependabot[bot]" ]; then
-            echo "::notice::${tag} is already released; this dependabot merge ships in the next release"
-            echo "release=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "::error::${tag} is already released and this push did not raise the version. Open a PR that runs uv version --bump patch."
-          exit 1
 
       - name: Build
-        if: steps.decide.outputs.release == 'true'
         run: uv build
 
       - name: Publish
-        if: steps.decide.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.decide.outputs.tag }}

@@ -451,6 +451,25 @@ class ConfigErrors(ShowCase):
         self.assertIn(" 13  ", exits.help_table("render"))
 
 
+class Platform(unittest.TestCase):
+    def test_another_platform_is_refused_at_startup_naming_why(self):
+        for system, machine in (("win32", "AMD64"), ("linux", "x86_64"), ("darwin", "x86_64")):
+            with self.subTest(system=system, machine=machine), mock.patch.object(cli.sys, "platform", system), mock.patch.object(cli.platform, "machine", return_value=machine):
+                code, out, err = run_cli(["check", "--fixture"])
+                self.assertEqual(code, exits.UNSUPPORTED)
+                self.assertEqual(out, "")
+                self.assertIn("macOS with Apple Silicon", err)
+                self.assertIn(machine, err)
+
+    def test_help_and_version_still_answer_there(self):
+        with mock.patch.object(cli.sys, "platform", "win32"), mock.patch.object(cli.platform, "machine", return_value="AMD64"):
+            for argv in (["--help"], ["--version"], ["check", "--help"]):
+                with self.subTest(argv=argv):
+                    code, out, _ = run_cli(argv)
+                    self.assertEqual(code, 0)
+                    self.assertTrue(out)
+
+
 class InitAndShows(unittest.TestCase):
     def test_init_dry_run_lists_and_creates_nothing(self):
         with tempfile.TemporaryDirectory() as d:

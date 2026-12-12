@@ -23,6 +23,7 @@ ENGINE_UNAVAILABLE = 13
 DENIED = 14
 DOWNLOAD_FAILED = 15
 FAULT = 16  # an unexpected fault
+UNSUPPORTED = 17  # not macOS on Apple Silicon
 INTERRUPTED = 130
 PIPE = 141  # 128 + SIGPIPE, what a shell reports for a reader that went away
 
@@ -44,13 +45,14 @@ MEANINGS: dict[int, str] = {
     DENIED: "a path podgen must read or write is denied (permissions or a sandbox)",
     DOWNLOAD_FAILED: "a model download failed or could not start (network, a refused repo, HF_HUB_OFFLINE set)",
     FAULT: "unexpected fault; set PODGEN_DEBUG=1 for the traceback",
+    UNSUPPORTED: "this computer is not a Mac with Apple Silicon, which podgen needs",
     INTERRUPTED: "interrupted with Ctrl-C",
     PIPE: "the reader of stdout went away (for example `| head`)",
 }
 
 
 # Every command can end with these: success, a usage error, a denied path, a fault, Ctrl-C, a closed pipe.
-COMMON = (OK, USAGE, DENIED, FAULT, INTERRUPTED, PIPE)
+COMMON = (OK, USAGE, DENIED, FAULT, UNSUPPORTED, INTERRUPTED, PIPE)
 GATES = (SLOP, RUBRIC, GROUNDING, STRUCTURE)
 BY_COMMAND: dict[str, tuple[int, ...]] = {
     "check": (*COMMON, BAD_INPUT, MODE, *GATES),
