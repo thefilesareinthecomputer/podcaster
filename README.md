@@ -39,19 +39,22 @@ You need:
 Install a release. Every release is tagged `v<version>` on the [releases page](https://github.com/thefilesareinthecomputer/podcaster/releases). Without a clone, install straight from GitHub:
 
 ```bash
-uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.4.2 \
-  -c https://raw.githubusercontent.com/thefilesareinthecomputer/podcaster/v0.4.2/constraints.txt
+uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.5.0 \
+  -c https://raw.githubusercontent.com/thefilesareinthecomputer/podcaster/v0.5.0/constraints.txt
 podgen --version
 ```
 
-From a clone, check out the release tag and install from the folder:
+From a clone, install the release tag straight out of it. The checkout and any work in it stay as they are:
 
 ```bash
-git checkout v0.4.2
-uv tool install --reinstall . -c constraints.txt
+CLONE="$HOME/podcaster"   # where you cloned it
+git -C "$CLONE" fetch --tags
+git -C "$CLONE" show v0.5.0:constraints.txt > /tmp/podgen-constraints.txt
+uv tool install --reinstall "git+file://$CLONE@v0.5.0" -c /tmp/podgen-constraints.txt
 ```
 
 - **Either way podgen runs from its own copy** in uv's tool folder, so the clone can change or move without affecting it.
+- **podgen runs only on a Mac with Apple Silicon.** On anything else every command refuses at startup with exit 17 and says why; `--help` and `--version` still answer.
 - **`-c constraints.txt` installs the tested versions.** `uv tool install` ignores `uv.lock` and would otherwise pick the newest version of every library. Each release's `constraints.txt` pins them to the versions its tests ran against.
 - **Don't add `-e`.** An editable install runs from the clone, so a branch switch, an edit or a moved folder changes or breaks the tool, and agent harnesses that sandbox their tools refuse it.
 
@@ -189,7 +192,7 @@ For a sandboxed run:
 
 ## Updating
 
-Install the newer release over the old one, then fetch any model it changed:
+An update is the install command from [Install](#install) with the new tag, then `podgen download` for any model the release changed:
 
 ```bash
 uv tool install --reinstall git+https://github.com/thefilesareinthecomputer/podcaster@v<version> \
@@ -197,7 +200,10 @@ uv tool install --reinstall git+https://github.com/thefilesareinthecomputer/podc
 podgen download
 ```
 
-From a clone: `git fetch --tags`, `git checkout v<version>`, `uv tool install --reinstall . -c constraints.txt`, then `podgen download`, and `git switch main` to put the clone back on its branch.
+- **From a clone**, run the clone lane's three commands with the new tag.
+- **To roll back**, run the same command with an older tag.
+- **`uv tool upgrade` does not update podgen.** A tag never moves, so it reports nothing to upgrade.
+- **Always pass `-c`.** A reinstall without it silently drops every pin and picks the newest libraries.
 
 Your shows are outside the install, so an update never touches them.
 
@@ -239,6 +245,7 @@ Your shows are outside the install, so an update never touches them.
 | 14 | a path podgen must read or write is denied (permissions or a sandbox) |
 | 15 | a model download failed or could not start (network, a refused repo, or `HF_HUB_OFFLINE` set) |
 | 16 | unexpected fault; set `PODGEN_DEBUG=1` for the traceback, and report it |
+| 17 | this computer is not a Mac with Apple Silicon, which podgen needs |
 | 130 | interrupted with Ctrl-C |
 | 141 | the reader of stdout went away, as when the output is piped into `head` |
 
@@ -281,6 +288,7 @@ Only one `podgen` run loads a model at a time; a second one exits with code 11 i
 
 - **Renders and writers are offline.** They load models from the local cache with Hugging Face's offline switch held on for the whole process, so they never ask huggingface.co whether a newer model exists, and a model that is missing is refused rather than fetched.
 - **Two commands use the network, only when you run them:** `podgen download` fetches models from `mlx-community/` on Hugging Face (weights, configs and tokenizer files; never Python files or pickles), and `--fetch` downloads the links in `.url` sources.
+- **Models are pinned.** Each model is fetched and loaded at a fixed commit, so an update to a model repo never changes your renders. A new commit arrives only with a podgen release, and `podgen info` shows the commit of each model. A show that names its own model sets `<engine>_revision` beside it (see the comment in `config.toml`).
 - **No telemetry.** podgen sends none, and sets `HF_HUB_DISABLE_TELEMETRY=1` for the libraries it loads.
 - **Your material:** sources, scripts and renders stay in your show folder. Each render's JSON log records the source paths.
 - **The writer:** the default `manual` writer sends nothing anywhere. If an AI agent writes your script, the brief goes wherever that agent sends its messages.
@@ -294,14 +302,37 @@ Only one `podgen` run loads a model at a time; a second one exits with code 11 i
 ```bash
 uv sync
 uv run python -m unittest discover -s tests -v
+uv run podgen --help          # the working tree; the installed podgen stays on its release
 ```
 
-Every pull request into `main` is a release. Raise the version in the PR with `uv version --bump patch` (or `minor`, `major`), which updates `pyproject.toml` and `uv.lock` together; CI refuses a PR that doesn't. After the merge and a passing test run, CI tags `v<version>` and publishes the wheel to the releases page. Dependabot PRs are exempt and ship in the next release.
+The repo follows the uv tools SOP: one uv version (0.13.13, pinned in CI and in `pyproject.toml`'s `[tool.uv] required-version`), and the steps below.
 
-`constraints.txt` is `uv.lock` as pinned versions, for the `-c` in the install commands. Regenerate it whenever the lock changes; CI refuses a release PR whose copy is out of date:
+**Branches.** Work lands on `develop`, the default branch. `main` changes only by a pull request from `develop`, and every merge into `main` is a release.
+
+**Versions.** The version lives only in `pyproject.toml`.
+- `develop` carries the next version as a dev release, for example `0.5.0.dev1`, so a build from it never reports a release's version. CI refuses a PR into `develop` without `.dev`.
+- After each release, set the next one: `uv version --bump minor --bump dev`.
+
+**A release:**
+1. On `develop`, run `uv version --bump stable` (`0.5.0.dev1` -> `0.5.0`), or `uv version X.Y.Z` for a fix-only release. Turn CHANGELOG's Unreleased heading into the version.
+2. Do the manual release checks (a fixture render on this Mac) and record them in the release PR.
+3. Open the PR from `develop` into `main`. CI requires a final version higher than `main`'s and a current `constraints.txt`.
+4. Merge it with a merge commit and the subject `Release: v<version> <summary>`, never squash or rebase.
+5. After the tests pass, CI tags `v<version>` and publishes the release.
+6. Back on `develop`, bump to the next dev version.
+
+An urgent fix takes the same route. Revert or finish unready work on `develop`, fix it there, and release at once.
+
+**`constraints.txt`** holds `uv.lock`'s run-time pins, for the `-c` in the install commands. Regenerate it whenever the lock changes, including after merging Dependabot's PRs, which update `uv.lock` but not `constraints.txt`:
 
 ```bash
-uv export --format requirements-txt --no-hashes --no-emit-project --all-extras --no-header --quiet -o constraints.txt
+uv export --format requirements-txt --no-hashes --no-dev --no-emit-project --all-extras --no-header --quiet -o constraints.txt
+```
+
+**A test build of `develop`** installs the working tree as the real `podgen`, from a clean tree (untracked files count). Its `podgen --version` shows the `.dev` version. Reinstall a tag from [Install](#install) to go back to the release.
+
+```bash
+test -z "$(git status --porcelain)" && uv tool install --reinstall . -c constraints.txt
 ```
 
 The tests never download a model, render audio, or touch `~/podcasts` or `~/.podcaster`. The code is in `src/podcaster/`: `cli.py` is the command, `pipeline.py` writes, `render.py` gates and renders, `download.py` fetches models, `exits.py` holds the exit codes, and `paths.py` decides where everything lives. Engines, writers and modes each have a registry folder, and `template/` is what `podgen init` copies.

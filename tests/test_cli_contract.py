@@ -285,15 +285,20 @@ class Offline(unittest.TestCase):
                 engines.hold_offline()
         self.assertIn("could reach the network", str(ctx.exception))
 
+    @staticmethod
+    def _fake_mlx_audio(load_model) -> dict:
+        """sys.modules entries that stand in for mlx-audio, with `load_model` as its loader."""
+        fake = types.ModuleType("mlx_audio.tts.utils")
+        fake.load_model = load_model
+        return {"mlx_audio": types.ModuleType("mlx_audio"), "mlx_audio.tts": types.ModuleType("mlx_audio.tts"), "mlx_audio.tts.utils": fake}
+
     def test_a_model_missing_from_the_cache_names_the_download_command(self):
         from huggingface_hub.errors import LocalEntryNotFoundError
 
-        def load_model(repo):
+        def load_model(repo, revision=None):
             raise LocalEntryNotFoundError("not cached")
 
-        fake = types.ModuleType("mlx_audio.tts.utils")
-        fake.load_model = load_model
-        modules = {"mlx_audio": types.ModuleType("mlx_audio"), "mlx_audio.tts": types.ModuleType("mlx_audio.tts"), "mlx_audio.tts.utils": fake}
+        modules = self._fake_mlx_audio(load_model)
         with (
             mock.patch.dict(sys.modules, modules),
             mock.patch.object(engines, "hold_offline"),
@@ -303,39 +308,85 @@ class Offline(unittest.TestCase):
                 engines.mlx_load_model("kokoro")("mlx-community/Kokoro-82M-bf16")
         self.assertIn("podgen download --engine kokoro", str(ctx.exception))
 
+    def test_kokoro_loads_the_pinned_commit(self):
+        from podcaster.engines import kokoro
+
+        asked = []
+
+        def load_model(repo, revision=None):
+            asked.append((repo, revision))
+            raise RuntimeError("stop after the load call")
+
+        modules = self._fake_mlx_audio(load_model)
+        with (
+            mock.patch.dict(sys.modules, modules),
+            mock.patch.object(engines, "hold_offline"),
+            mock.patch.object(engines.guard, "cap_mlx_memory"),
+            mock.patch.object(kokoro, "_MODEL", None),
+        ):
+            with self.assertRaises(RuntimeError):
+                kokoro.render_turn("hello", "af_heart", Path("unused.wav"), 24000)
+        self.assertEqual(asked, [("mlx-community/Kokoro-82M-bf16", engines.PINNED_REVISIONS["mlx-community/Kokoro-82M-bf16"])])
+
 
 class Download(ShowCase):
-    def test_the_default_is_what_the_hosts_render_with(self):
+    KOKORO = ("mlx-community/Kokoro-82M-bf16", "engine kokoro", engines.PINNED_REVISIONS["mlx-community/Kokoro-82M-bf16"])
+
+    def test_the_default_is_what_the_hosts_render_with_at_the_pinned_commit(self):
         cfg = render.load_config(self.show / "config.toml")
-        self.assertEqual(download.wanted(cfg, None, None), [("mlx-community/Kokoro-82M-bf16", "engine kokoro")])
-        self.assertEqual(
-            [r for r, _ in download.wanted(cfg, ["higgs"], None)],
-            ["mlx-community/higgs-audio-v2-3B-mlx-q8", "mlx-community/higgs-audio-v2-tokenizer"],
-        )
+        self.assertEqual(download.wanted(cfg, None, None), [self.KOKORO])
+        higgs = download.wanted(cfg, ["higgs"], None)
+        self.assertEqual([r for r, _, _ in higgs], ["mlx-community/higgs-audio-v2-3B-mlx-q8", "mlx-community/higgs-audio-v2-tokenizer"])
+        self.assertTrue(all(len(rev) == 40 for _, _, rev in higgs))
         self.assertEqual(download.wanted(cfg, ["apple"], None), [])
+
+    def test_a_config_model_without_a_commit_is_refused_naming_the_key(self):
+        cfg = render.load_config(self.show / "config.toml")
+        cfg["render"]["kokoro_model"] = "mlx-community/Kokoro-82M-8bit"
+        with self.assertRaises(KeyError) as ctx:
+            download.wanted(cfg, None, None)
+        self.assertIn("[render] kokoro_revision", ctx.exception.args[0])
+        cfg["render"]["kokoro_revision"] = "0" * 40
+        self.assertEqual(download.wanted(cfg, None, None), [("mlx-community/Kokoro-82M-8bit", "engine kokoro", "0" * 40)])
 
     def _download(self, argv, snapshot):
         with mock.patch("huggingface_hub.snapshot_download", side_effect=snapshot), mock.patch.dict(os.environ, {"HF_HUB_OFFLINE": ""}):
             return run_cli(["download", "--show", str(self.show), *argv])
 
-    def test_dry_run_only_reads_the_cache(self):
+    def test_dry_run_only_reads_the_cache_at_the_pinned_commit(self):
         from huggingface_hub.errors import LocalEntryNotFoundError
 
         calls = []
 
-        def snapshot(repo, allow_patterns=None, local_files_only=False):
-            calls.append(local_files_only)
+        def snapshot(repo, revision=None, allow_patterns=None, local_files_only=False):
+            calls.append((revision, local_files_only))
             raise LocalEntryNotFoundError("not cached")
 
         code, out, _ = self._download(["--dry-run", "--json"], snapshot)
         self.assertEqual(code, 0)
-        self.assertEqual(calls, [True])
+        self.assertEqual(calls, [(self.KOKORO[2], True)])
         self.assertEqual(json.loads(out)["repos"][0]["status"], "would download")
+
+    def test_a_fetch_takes_the_pinned_commit_and_points_main_at_it(self):
+        from huggingface_hub import constants
+
+        fetched = []
+
+        def snapshot(repo, revision=None, allow_patterns=None, local_files_only=False):
+            fetched.append((revision, local_files_only))
+            return str(self.root / "snap")
+
+        cache = self.root / "hf-cache"
+        with mock.patch.object(constants, "HF_HUB_CACHE", str(cache)):
+            code, _, _ = self._download([], snapshot)
+        self.assertEqual(code, 0)
+        self.assertEqual(fetched, [(self.KOKORO[2], True), (self.KOKORO[2], False)])
+        self.assertEqual((cache / "models--mlx-community--Kokoro-82M-bf16" / "refs" / "main").read_text(), self.KOKORO[2])
 
     def test_a_failed_fetch_is_15_naming_the_repo(self):
         from huggingface_hub.errors import LocalEntryNotFoundError
 
-        def snapshot(repo, allow_patterns=None, local_files_only=False):
+        def snapshot(repo, revision=None, allow_patterns=None, local_files_only=False):
             if local_files_only:
                 raise LocalEntryNotFoundError("not cached")
             raise OSError("network is unreachable")
@@ -449,6 +500,25 @@ class ConfigErrors(ShowCase):
         self.assertNotIn(" 13  ", exits.help_table("check"))
         self.assertNotIn("  3  slop", exits.help_table("download"))
         self.assertIn(" 13  ", exits.help_table("render"))
+
+
+class Platform(unittest.TestCase):
+    def test_another_platform_is_refused_at_startup_naming_why(self):
+        for system, machine in (("win32", "AMD64"), ("linux", "x86_64"), ("darwin", "x86_64")):
+            with self.subTest(system=system, machine=machine), mock.patch.object(cli.sys, "platform", system), mock.patch.object(cli.platform, "machine", return_value=machine):
+                code, out, err = run_cli(["check", "--fixture"])
+                self.assertEqual(code, exits.UNSUPPORTED)
+                self.assertEqual(out, "")
+                self.assertIn("macOS with Apple Silicon", err)
+                self.assertIn(machine, err)
+
+    def test_help_and_version_still_answer_there(self):
+        with mock.patch.object(cli.sys, "platform", "win32"), mock.patch.object(cli.platform, "machine", return_value="AMD64"):
+            for argv in (["--help"], ["--version"], ["check", "--help"]):
+                with self.subTest(argv=argv):
+                    code, out, _ = run_cli(argv)
+                    self.assertEqual(code, 0)
+                    self.assertTrue(out)
 
 
 class InitAndShows(unittest.TestCase):

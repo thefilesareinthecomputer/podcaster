@@ -27,12 +27,21 @@ layer. No subject names, personal references, voice ids or prompt text in code.
   `uv sync`, then `uv run python -m unittest discover -s tests -v`.
 - Users install a tagged release with a regular `uv tool install git+...@v<version>`, never an
   editable install, so nothing at run time may depend on the source tree.
-- Every pull request into `main` is a release: raise the version with `uv version --bump`
-  (CI's `version` job refuses a PR that doesn't); CI's `release` job tags `v<version>` and
-  publishes the wheel after the merge. Dependabot PRs are exempt.
-- `constraints.txt` is `uv.lock` exported as pinned versions (command in the README's
-  Development section). Installs pass it with `-c`, because `uv tool install` ignores the lock.
-  Regenerate it with every lock change; CI's `version` job refuses a stale one.
+- The repo follows the uv tools SOP (agent-one's `tasks/SOP-uv-tools.md`, to become a
+  `~/.agents` standard); the README's Development section has the commands.
+  - Work lands on `develop`, the default branch, by pull request.
+  - `develop` carries a dev version (`X.Y.Z.devN`); CI's `dev-version` job refuses one without it.
+  - `main` changes only by a release PR from `develop`: `uv version --bump stable`, CHANGELOG's
+    Unreleased becomes the version, then a merge commit titled `Release: v<version> <summary>`.
+    CI's `version` job requires a final version above `main`'s, and its `release` job tags and publishes.
+  - CI pins uv 0.13.13, and `[tool.uv] required-version` holds the same range.
+- `constraints.txt` is `uv.lock`'s run-time pins (`uv export ... --no-dev`, command in the README).
+  Installs pass it with `-c`, because `uv tool install` ignores the lock. Regenerate it with every
+  lock change, including after Dependabot merges; the release PR's CI refuses a stale one.
+- In this clone, run `uv run podgen ...` for the working tree. The installed `podgen` is the last
+  release, which other projects use.
+- podgen refuses at startup (exit 17) on anything but macOS on Apple Silicon. That check lives
+  in `cli.dispatch`, because a remote install skips any install script.
 - Tests never download a model, render audio, reach the network, or touch `~/podcasts` or
   `~/.podcaster`. `tests/support.py` points the run at a temporary show, `PODGEN_HOME` and
   marker folder; any test that drives a `main()` imports it.

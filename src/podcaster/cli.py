@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import platform
 import sys
 from importlib.metadata import version
 from pathlib import Path
@@ -99,6 +100,21 @@ def build_parser() -> argparse.ArgumentParser:
     return ap
 
 
+def unsupported_platform() -> str | None:
+    """Why this computer cannot run podgen, or None when it can.
+
+    The engines need MLX on Metal and the apple engine needs macOS voices, and the memory checks
+    call macOS's own vm_stat and sysctl. A package installer cannot refuse an install by
+    platform, so the refusal is here, before any command does work."""
+    machine = platform.machine()
+    if sys.platform == "darwin" and machine == "arm64":
+        return None
+    return (
+        f"podgen runs only on macOS with Apple Silicon (MLX on Metal, macOS voices, vm_stat and "
+        f"sysctl); this computer is {sys.platform} on {machine or 'an unknown processor'}"
+    )
+
+
 def dispatch(argv: list[str] | None) -> int:
     ap = build_parser()
     args, rest = ap.parse_known_args(argv)
@@ -108,6 +124,12 @@ def dispatch(argv: list[str] | None) -> int:
         ap.print_help(sys.stderr)
         print("\npodgen: name a command", file=sys.stderr)
         return exits.USAGE
+    # After parsing, so --help and --version answer anywhere; before any command does work.
+    if "-h" not in rest and "--help" not in rest:
+        reason = unsupported_platform()
+        if reason:
+            print(f"podgen: {reason}", file=sys.stderr)
+            return exits.UNSUPPORTED
     if args.command == "write":
         return pipeline.main(rest + ["--write-only"], prog="podgen write")
     if args.command == "run":

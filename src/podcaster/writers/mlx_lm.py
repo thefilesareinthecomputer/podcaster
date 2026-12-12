@@ -23,7 +23,7 @@ import time
 from typing import Callable
 
 from podcaster import guard
-from podcaster.engines import OFFLINE_ENV
+from podcaster.engines import OFFLINE_ENV, pinned
 from podcaster.guard import cap_mlx_memory
 from podcaster.script_format import OUTLINE
 from podcaster.writers import Brief, WriterUnavailable
@@ -218,8 +218,10 @@ def generate_script(brief: Brief, source_text: str, word_budget: int, model_id: 
     # which runs tokenizer code straight from the model repo at load time. Pass it explicitly
     # off: a model whose tokenizer needs executable code is one to decide on deliberately,
     # not one to execute because a config named it.
+    # The commit `podgen download --writer mlx_lm` fetched: [writer] mlx_lm_revision, else podgen's pin.
+    revision = pinned(model_id, (options or {}).get("mlx_lm_revision"))
     try:
-        model, tokenizer = load(model_id, tokenizer_config={"trust_remote_code": False})
+        model, tokenizer = load(model_id, revision=revision, tokenizer_config={"trust_remote_code": False})
     except LocalEntryNotFoundError as e:
         raise WriterUnavailable(
             f"{model_id} is not in the local Hugging Face cache; writers never download. "

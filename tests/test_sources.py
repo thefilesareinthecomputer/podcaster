@@ -2,6 +2,7 @@ import io
 import tempfile
 import unittest
 from contextlib import redirect_stderr
+from ipaddress import ip_address, ip_network
 from pathlib import Path
 
 from podcaster import pipeline, sources
@@ -97,12 +98,56 @@ class FetchGuards(unittest.TestCase):
         for url in ("http://127.0.0.1:8080/admin", "http://localhost:37701/search", "http://[::1]/x"):
             with self.assertRaises(OSError) as ctx:
                 sources.check_url(url)
-            self.assertIn("private address", str(ctx.exception))
+            self.assertIn("not a public address", str(ctx.exception))
 
-    def test_private_and_link_local_ranges_are_refused(self):
-        for url in ("http://10.0.0.5/x", "http://192.168.1.1/x", "http://169.254.169.254/latest/meta-data/"):
-            with self.assertRaises(OSError):
-                sources.check_url(url)
+    def test_every_special_purpose_block_is_refused_also_inside_ipv6(self):
+        # One address per block, built from the block, so each case names the range it covers.
+        # 0.0.0.0/8 reaches local services on macOS; 100.64.0.0/10 is carrier NAT; the
+        # link-local block holds the cloud metadata service.
+        blocks = (
+            "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+            "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4", "fc00::/7", "fe80::/10",
+        )
+        for block in blocks:
+            address = ip_network(block)[1]
+            forms = [address] if address.version == 6 else [address, ip_address(f"::ffff:{address}")]
+            for form in forms:
+                with self.subTest(block=block, address=str(form)):
+                    self.assertFalse(sources.publicly_routable(form))
+
+    def test_the_downloader_refuses_local_addresses_on_its_own(self):
+        # The second layer: trafilatura vets the address it actually connected to, after DNS
+        # and on every redirect. A loopback server here, so nothing leaves the machine; each
+        # address form must come back empty even with podgen's own check_url skipped.
+        import http.server
+        import logging
+        import threading
+
+        import trafilatura
+
+        class Page(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"<html><body><p>local service</p></body></html>")
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Page)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_address[1]
+        with self.assertLogs("trafilatura", level=logging.WARNING) as logs:
+            for host in ("127.0.0.1", "0.0.0.0", "[::ffff:127.0.0.1]"):
+                with self.subTest(host=host):
+                    self.assertIsNone(trafilatura.fetch_url(f"http://{host}:{port}/"))
+        self.assertTrue(all("non-public address blocked" in line for line in logs.output))
+
+    def test_a_public_address_is_allowed(self):
+        self.assertTrue(sources.publicly_routable(ip_address("1.1.1.1")))
+        self.assertTrue(sources.publicly_routable(ip_address("2606:4700:4700::1111")))
 
     def test_a_url_with_no_host_is_refused(self):
         with self.assertRaises(OSError):

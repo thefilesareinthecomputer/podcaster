@@ -1,0 +1,44 @@
+# Changelog
+
+What each release changes, newest first. Work merged into `develop` goes under Unreleased;
+the release PR into `main` turns that heading into the version.
+
+## Unreleased
+
+## v0.5.0 - 2026-12-12
+
+- `develop` is now the default branch; `main` takes changes only by a release PR from it.
+- Adopted the uv tools SOP: `develop` carries a dev version between releases, CI pins uv
+  0.13.13, `constraints.txt` is exported with `--no-dev`, and the clone install lane installs a
+  tag straight out of the clone without a checkout.
+- podgen refuses at startup with exit 17 on anything but macOS on Apple Silicon.
+- Models are pinned to fixed commits: `podgen download` fetches them and every load asks for
+  them. A show's own model needs `<engine>_revision` beside it. `podgen info` and `download`
+  show each commit.
+- CHANGELOG.md added; `.kg/`, `.claude/inbox/` and local settings files are gitignored.
+- `--fetch` refuses every address that is not publicly routable. The old list of ranges let
+  `0.0.0.0`, IPv4-mapped IPv6 loopback (`::ffff:127.0.0.1`) and carrier NAT addresses through;
+  the downloader's own connect-time check, now covered by a test, blocked them all along.
+
+## v0.4.2 - 2026-12-12
+
+- Dropped torch (about 540 MB): misaki's `en` extra is replaced by the four parts Kokoro uses.
+- Each release ships `constraints.txt`, and both install lanes pass it with `-c`, so installs get
+  the versions the tests ran against. CI refuses a stale copy.
+
+## v0.4.1 - 2026-12-11
+
+- README documents both install lanes: from GitHub at a tag, and from a clone at the tag.
+
+## v0.4.0 - 2026-12-11
+
+- Renders and the mlx_lm writer never reach the network; `podgen download` is the only model fetch.
+- New commands: `check`, `download`, `info`. `--json` and `--dry-run` where a program reads or
+  writes; one exit-code table, with engine unavailable moved from 2 to 13.
+- `PODGEN_HOME` holds the lock and the first-render markers.
+
+## v0.3.0 - 2026-12-11
+
+- Tagged releases on every PR into `main`, installed with a regular (non-editable)
+  `uv tool install`. `render --fixture` and `--version` added.
+- An engine that cannot run on this machine exits with its reason instead of a traceback.

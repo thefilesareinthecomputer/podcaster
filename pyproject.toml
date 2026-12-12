@@ -1,6 +1,6 @@
 [project]
 name = "podcaster"
-version = "0.4.2"
+version = "0.5.0"
 description = "Local two-host podcast generator for Apple Silicon: script, slop gate, render."
 requires-python = ">=3.12,<3.13"
 license = "MIT"
@@ -33,3 +33,8 @@ podgen = "podcaster.cli:main"
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14"]
 build-backend = "uv_build"
+
+[tool.uv]
+# The one uv this repo locks and builds with (CI pins 0.13.13 in setup-uv). A uv outside
+# this range refuses to write the lock, so the lock never changes format behind CI's back.
+required-version = ">=0.13.13,<0.14"

@@ -1,17 +1,24 @@
 #!/usr/bin/env python3
-"""Release versioning: every pull request into main ships as a release with a higher version.
+"""Release versioning: develop carries the next version as a dev release; main gets releases.
 
     python3 .github/scripts/version_bump.py check BASE_PYPROJECT HEAD_PYPROJECT
+    python3 .github/scripts/version_bump.py check-dev PYPROJECT
     python3 .github/scripts/version_bump.py show PYPROJECT
 
-`check` passes when the head's [project] version is higher than the base's. `show` prints
-the version, which the release job turns into the tag v<version>.
+`check` is for a pull request into main, which is always a release: the head's [project]
+version must be a final version (no .devN) and higher than main's. `check-dev` is for a pull
+request into develop: its version must be a dev release (X.Y.Z.devN), so a build from develop
+is never mistaken for a release. `show` prints the version, which the release job turns into
+the tag v<version>.
 
-Versions are plain MAJOR.MINOR.PATCH. Raise one with `uv version --bump patch` (or minor,
-major), which updates pyproject.toml and uv.lock together.
+Versions are MAJOR.MINOR.PATCH, or MAJOR.MINOR.PATCH.devN on develop, and a dev release sorts
+before its final version (0.5.0.dev1 < 0.5.0). The uv commands for each step:
+  after a release, on develop:  uv version --bump minor --bump dev     (0.5.0 -> 0.6.0.dev1)
+  in the release PR:            uv version --bump stable               (0.6.0.dev1 -> 0.6.0)
+  a fix-only release:           uv version 0.5.1                       (set it outright)
 
-Exit codes: 0 ok, 1 the version was not raised, 2 a file is unreadable or a version is not
-MAJOR.MINOR.PATCH.
+Exit codes: 0 ok, 1 the version breaks the rule (the message says how to fix it), 2 a file is
+unreadable or a version is not in one of the two forms.
 """
 
 from __future__ import annotations
@@ -22,14 +29,26 @@ import sys
 import tomllib
 from pathlib import Path
 
-VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
+VERSION = re.compile(r"^(\d+)\.(\d+)\.(\d+)(?:\.dev(\d+))?$")
 
 
 class BadInput(ValueError):
-    """A pyproject.toml that cannot be read, or a version outside MAJOR.MINOR.PATCH."""
+    """A pyproject.toml that cannot be read, or a version in neither accepted form."""
 
 
-def read_version(pyproject: Path) -> tuple[int, int, int]:
+class Version(tuple):
+    """(major, minor, patch, is_final, dev): tuple order makes 0.5.0.dev1 < 0.5.0 < 0.5.1."""
+
+    @property
+    def is_dev(self) -> bool:
+        return not self[3]
+
+    def __str__(self) -> str:
+        base = ".".join(map(str, self[:3]))
+        return f"{base}.dev{self[4]}" if self.is_dev else base
+
+
+def read_version(pyproject: Path) -> Version:
     try:
         with open(pyproject, "rb") as fh:
             raw = tomllib.load(fh)["project"]["version"]
@@ -37,39 +56,55 @@ def read_version(pyproject: Path) -> tuple[int, int, int]:
         raise BadInput(f"{pyproject}: no readable [project] version ({type(e).__name__}: {e})") from e
     m = VERSION.match(str(raw))
     if not m:
-        raise BadInput(f"{pyproject}: version {raw!r} is not MAJOR.MINOR.PATCH")
-    return int(m[1]), int(m[2]), int(m[3])
-
-
-def dotted(v: tuple[int, int, int]) -> str:
-    return ".".join(map(str, v))
+        raise BadInput(f"{pyproject}: version {raw!r} is not MAJOR.MINOR.PATCH or MAJOR.MINOR.PATCH.devN")
+    dev = m[4]
+    return Version((int(m[1]), int(m[2]), int(m[3]), dev is None, int(dev or 0)))
 
 
 def check(base: Path, head: Path) -> tuple[bool, str]:
+    """A pull request into main: a final version, higher than main's."""
     old, new = read_version(base), read_version(head)
+    if new.is_dev:
+        return False, (
+            f"version is {new}, a dev release; a pull request into main is a release, so set the "
+            "final version: uv version --bump stable (or, for a fix-only release, uv version X.Y.Z), "
+            "then commit pyproject.toml and uv.lock"
+        )
     if new > old:
-        return True, f"version {dotted(old)} -> {dotted(new)}"
+        return True, f"version {old} -> {new}"
     return False, (
-        f"version is {dotted(new)} and main is at {dotted(old)}; every pull request into main is a "
-        "release, so raise it: uv version --bump patch (or minor, major), then commit "
-        "pyproject.toml and uv.lock"
+        f"version is {new} and main is at {old}; a release must raise it: uv version --bump stable "
+        "on develop's dev version, or uv version X.Y.Z, then commit pyproject.toml and uv.lock"
+    )
+
+
+def check_dev(pyproject: Path) -> tuple[bool, str]:
+    """A pull request into develop: develop carries a dev release."""
+    version = read_version(pyproject)
+    if version.is_dev:
+        return True, f"version {version} is a dev release"
+    return False, (
+        f"version is {version}, a final version; develop carries the next version as a dev "
+        "release, so run: uv version --bump minor --bump dev, then commit pyproject.toml and uv.lock"
     )
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="command", required=True)
-    c = sub.add_parser("check", help="pass when the head version is higher than the base version")
+    c = sub.add_parser("check", help="a release PR into main: a final version higher than main's")
     c.add_argument("base", type=Path)
     c.add_argument("head", type=Path)
+    d = sub.add_parser("check-dev", help="a PR into develop: the version is a dev release")
+    d.add_argument("pyproject", type=Path)
     s = sub.add_parser("show", help="print the version")
     s.add_argument("pyproject", type=Path)
     args = ap.parse_args(argv)
     try:
         if args.command == "show":
-            print(dotted(read_version(args.pyproject)))
+            print(read_version(args.pyproject))
             return 0
-        ok, message = check(args.base, args.head)
+        ok, message = check(args.base, args.head) if args.command == "check" else check_dev(args.pyproject)
     except BadInput as e:
         print(f"version_bump: {e}", file=sys.stderr)
         return 2
