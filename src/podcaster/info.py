@@ -57,14 +57,17 @@ def gather(show: Path | None, config: Path | None) -> dict:
     engine_rows = {}
     for name, spec in engines.ENGINES.items():
         repo = engines.model_id(name, cfg) if spec.default_model else None
-        repos = [repo, *spec.extra_repos] if repo else []
+        revisions = {repo: engines.model_revision(name, cfg)} if repo else {}
+        revisions.update({r: engines.pinned(r) for r in spec.extra_repos})
         engine_rows[name] = {
             "runs_on_this_mac": name in runnable,
             "needs_gb_mac": spec.min_memory_gb,
-            "models": {r: bool(download.cached(r)) for r in repos},
+            "models": {r: bool(download.cached(r, rev)) for r, rev in revisions.items()},
+            "revisions": revisions,
             "first_render_recorded": (paths.FIRST_RENDER_DIR / name).exists(),
         }
     writer_repo = cfg.get("writer", {}).get("mlx_lm_model")
+    writer_rev = engines.pinned(writer_repo, cfg.get("writer", {}).get("mlx_lm_revision")) if writer_repo else None
     return {
         "version": version("podcaster"),
         "show": {
@@ -86,7 +89,8 @@ def gather(show: Path | None, config: Path | None) -> dict:
         "writer": {
             "default": cfg.get("writer", {}).get("default", "manual"),
             "mlx_lm_model": writer_repo,
-            "mlx_lm_model_cached": bool(download.cached(writer_repo)) if writer_repo else None,
+            "mlx_lm_model_cached": bool(download.cached(writer_repo, writer_rev)) if writer_repo else None,
+            "mlx_lm_revision": writer_rev,
         },
     }
 
@@ -113,7 +117,10 @@ def main(argv: list[str] | None = None) -> int:
             f"engine_default: {data['engine_default']}",
         ]
         for name, row in data["engines"].items():
-            models = ", ".join(f"{r} {'downloaded' if ok else 'not downloaded'}" for r, ok in row["models"].items())
+            models = ", ".join(
+                f"{r}@{(row['revisions'][r] or 'unpinned')[:12]} {'downloaded' if ok else 'not downloaded'}"
+                for r, ok in row["models"].items()
+            )
             lines.append(
                 f"engine {name}: {'runs here' if row['runs_on_this_mac'] else f'needs a {row['needs_gb_mac']}GB Mac'}"
                 f"; first render {'recorded' if row['first_render_recorded'] else 'not recorded'}"

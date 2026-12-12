@@ -288,6 +288,7 @@ Only one `podgen` run loads a model at a time; a second one exits with code 11 i
 
 - **Renders and writers are offline.** They load models from the local cache with Hugging Face's offline switch held on for the whole process, so they never ask huggingface.co whether a newer model exists, and a model that is missing is refused rather than fetched.
 - **Two commands use the network, only when you run them:** `podgen download` fetches models from `mlx-community/` on Hugging Face (weights, configs and tokenizer files; never Python files or pickles), and `--fetch` downloads the links in `.url` sources.
+- **Models are pinned.** Each model is fetched and loaded at a fixed commit, so an update to a model repo never changes your renders. A new commit arrives only with a podgen release, and `podgen info` shows the commit of each model. A show that names its own model sets `<engine>_revision` beside it (see the comment in `config.toml`).
 - **No telemetry.** podgen sends none, and sets `HF_HUB_DISABLE_TELEMETRY=1` for the libraries it loads.
 - **Your material:** sources, scripts and renders stay in your show folder. Each render's JSON log records the source paths.
 - **The writer:** the default `manual` writer sends nothing anywhere. If an AI agent writes your script, the brief goes wherever that agent sends its messages.

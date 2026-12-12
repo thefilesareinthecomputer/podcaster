@@ -66,7 +66,8 @@ s1 = "prompts/s1.md"              # persona prompt for the first host
 s2 = "prompts/s2.md"              # persona prompt for the second host
 # No brief key here: the brief comes from [modes.<name>].brief for the resolved mode.
 # mlx_lm is parked: the plumbing works, this model's scripts do not hold up. Swap the id when
-# a better local model fits in 64GB or a fine-tune exists; nothing else has to change.
+# a better local model fits in 64GB or a fine-tune exists, and set mlx_lm_revision to its
+# commit; podgen pins this default's commit itself.
 mlx_lm_model = "mlx-community/Qwen3.8-27B-OptiQ-4bit"
 max_turn_tokens = 400             # cap per generated turn
 max_context_tokens = 32000        # per-host context ceiling; the run stops rather than grow the cache past it
@@ -95,11 +96,14 @@ words_per_source_word = 0.5       # scaled: budget = clamp(source_words * ratio,
 
 [render]
 engine_default = "kokoro"         # apple | kokoro | higgs (higgs needs a 24GB machine)
-# Model ids stay pinned and resolve through the default Hugging Face cache
-# (~/.cache/huggingface). Never set HF_HOME, cache_dir, or a snapshot_download
-# target in this repo, and never switch to another repo variant of the same
-# model: either one triggers a second multi-GB download of weights the machine
-# already has.
+# Each model loads at a fixed commit, from the local Hugging Face cache
+# ($HF_HOME, default ~/.cache/huggingface) that `podgen download` fills. These
+# defaults use podgen's own pins. To use another model, set <engine>_revision
+# beside it to a full commit hash from its repo, for example
+#   kokoro_model = "mlx-community/Kokoro-82M-8bit"
+#   kokoro_revision = "<40-character commit hash>"
+# `podgen download` refuses a model without a commit, and a different model or
+# commit is a new multi-GB download.
 kokoro_model = "mlx-community/Kokoro-82M-bf16"
 higgs_model = "mlx-community/higgs-audio-v2-3B-mlx-q8"
 sample_rate = 24000               # kokoro output rate; apple output is resampled to this

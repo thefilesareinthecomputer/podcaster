@@ -864,6 +864,7 @@ def render_args(args: argparse.Namespace) -> int:
                     speed=speaker_cfg.get("speed", 1.0),
                     rate_wpm=rcfg.get("apple_rate_wpm", 175),
                     model_id=engines.model_id(this_engine_name, cfg),
+                    revision=engines.model_revision(this_engine_name, cfg),
                     speaker=speaker_cfg,
                 )
         except engines.EngineUnavailable as e:

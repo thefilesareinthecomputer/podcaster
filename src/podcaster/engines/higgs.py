@@ -11,7 +11,7 @@ import re
 import wave
 from pathlib import Path
 
-from podcaster.engines import ENGINES, mlx_load_model
+from podcaster.engines import ENGINES, mlx_load_model, pinned
 from podcaster.guard import release_mlx_cache
 
 _MODEL = None
@@ -23,11 +23,11 @@ MODEL_RATE = 24000
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 
-def _model(model_id: str):
+def _model(model_id: str, revision: str | None):
     global _MODEL, _MODEL_ID
-    if _MODEL is None or _MODEL_ID != model_id:
-        _MODEL = mlx_load_model("higgs")(model_id)
-        _MODEL_ID = model_id
+    if _MODEL is None or _MODEL_ID != (model_id, revision):
+        _MODEL = mlx_load_model("higgs")(model_id, revision)
+        _MODEL_ID = (model_id, revision)
     return _MODEL
 
 
@@ -75,13 +75,15 @@ def render_turn(
     out_wav: Path,
     sample_rate: int,
     model_id: str | None = None,
+    revision: str | None = None,
     speaker: dict | None = None,
     **_: object,
 ) -> Path:
     """Write `text` in the voice cloned from the clip at `voice` to `out_wav`, 16-bit mono."""
     import numpy as np
 
-    model = _model(model_id or ENGINES["higgs"].default_model)
+    repo = model_id or ENGINES["higgs"].default_model
+    model = _model(repo, pinned(repo, revision))
     ref_audio = _reference(Path(voice))
     ref_text = (speaker or {}).get("higgs_ref_text")
     if not ref_text:
