@@ -5,8 +5,10 @@ the release PR into `main` turns that heading into the version.
 
 ## Unreleased
 
+## v0.5.0 - 2026-12-12
+
 - `develop` is now the default branch; `main` takes changes only by a release PR from it.
-- Adopted the uv tools SOP: `develop` carries a dev version (now `0.5.0.dev1`), CI pins uv
+- Adopted the uv tools SOP: `develop` carries a dev version between releases, CI pins uv
   0.13.13, `constraints.txt` is exported with `--no-dev`, and the clone install lane installs a
   tag straight out of the clone without a checkout.
 - podgen refuses at startup with exit 17 on anything but macOS on Apple Silicon.
@@ -14,9 +16,9 @@ the release PR into `main` turns that heading into the version.
   them. A show's own model needs `<engine>_revision` beside it. `podgen info` and `download`
   show each commit.
 - CHANGELOG.md added; `.kg/`, `.claude/inbox/` and local settings files are gitignored.
-- Security: `--fetch` refuses every address that is not publicly routable. The old list of
-  private ranges let `0.0.0.0`, IPv4-mapped IPv6 loopback (`::ffff:127.0.0.1`) and carrier
-  NAT addresses through.
+- `--fetch` refuses every address that is not publicly routable. The old list of ranges let
+  `0.0.0.0`, IPv4-mapped IPv6 loopback (`::ffff:127.0.0.1`) and carrier NAT addresses through;
+  the downloader's own connect-time check, now covered by a test, blocked them all along.
 
 ## v0.4.2 - 2026-12-12
 

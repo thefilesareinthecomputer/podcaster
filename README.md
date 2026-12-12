@@ -39,8 +39,8 @@ You need:
 Install a release. Every release is tagged `v<version>` on the [releases page](https://github.com/thefilesareinthecomputer/podcaster/releases). Without a clone, install straight from GitHub:
 
 ```bash
-uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.4.2 \
-  -c https://raw.githubusercontent.com/thefilesareinthecomputer/podcaster/v0.4.2/constraints.txt
+uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.5.0 \
+  -c https://raw.githubusercontent.com/thefilesareinthecomputer/podcaster/v0.5.0/constraints.txt
 podgen --version
 ```
 
@@ -49,8 +49,8 @@ From a clone, install the release tag straight out of it. The checkout and any w
 ```bash
 CLONE="$HOME/podcaster"   # where you cloned it
 git -C "$CLONE" fetch --tags
-git -C "$CLONE" show v0.4.2:constraints.txt > /tmp/podgen-constraints.txt
-uv tool install --reinstall "git+file://$CLONE@v0.4.2" -c /tmp/podgen-constraints.txt
+git -C "$CLONE" show v0.5.0:constraints.txt > /tmp/podgen-constraints.txt
+uv tool install --reinstall "git+file://$CLONE@v0.5.0" -c /tmp/podgen-constraints.txt
 ```
 
 - **Either way podgen runs from its own copy** in uv's tool folder, so the clone can change or move without affecting it.
