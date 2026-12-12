@@ -39,18 +39,23 @@ You need:
 Install a release. Every release is tagged `v<version>` on the [releases page](https://github.com/thefilesareinthecomputer/podcaster/releases). Without a clone, install straight from GitHub:
 
 ```bash
-uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.4.0
+uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.4.2 \
+  -c https://raw.githubusercontent.com/thefilesareinthecomputer/podcaster/v0.4.2/constraints.txt
 podgen --version
 ```
 
 From a clone, check out the release tag and install from the folder:
 
 ```bash
-git checkout v0.4.0
-uv tool install --reinstall .
+git checkout v0.4.2
+uv tool install --reinstall . -c constraints.txt
 ```
 
-Either way podgen runs from its own copy in uv's tool folder, so the clone can change or move without affecting it. Don't add `-e`: an editable install runs from the clone, so a branch switch, an edit or a moved folder changes or breaks the tool, and agent harnesses that sandbox their tools refuse it. Then fetch the default engine's model, about 390 MB, and render the sample script that ships with podgen:
+- **Either way podgen runs from its own copy** in uv's tool folder, so the clone can change or move without affecting it.
+- **`-c constraints.txt` installs the tested versions.** `uv tool install` ignores `uv.lock` and would otherwise pick the newest version of every library. Each release's `constraints.txt` pins them to the versions its tests ran against.
+- **Don't add `-e`.** An editable install runs from the clone, so a branch switch, an edit or a moved folder changes or breaks the tool, and agent harnesses that sandbox their tools refuse it.
+
+Then fetch the default engine's model, about 390 MB, and render the sample script that ships with podgen:
 
 ```bash
 podgen download
@@ -187,11 +192,12 @@ For a sandboxed run:
 Install the newer release over the old one, then fetch any model it changed:
 
 ```bash
-uv tool install --reinstall git+https://github.com/thefilesareinthecomputer/podcaster@v<version>
+uv tool install --reinstall git+https://github.com/thefilesareinthecomputer/podcaster@v<version> \
+  -c https://raw.githubusercontent.com/thefilesareinthecomputer/podcaster/v<version>/constraints.txt
 podgen download
 ```
 
-From a clone: `git pull`, `git checkout v<version>`, `uv tool install --reinstall .`, then `podgen download`.
+From a clone: `git fetch --tags`, `git checkout v<version>`, `uv tool install --reinstall . -c constraints.txt`, then `podgen download`, and `git switch main` to put the clone back on its branch.
 
 Your shows are outside the install, so an update never touches them.
 
@@ -291,6 +297,12 @@ uv run python -m unittest discover -s tests -v
 ```
 
 Every pull request into `main` is a release. Raise the version in the PR with `uv version --bump patch` (or `minor`, `major`), which updates `pyproject.toml` and `uv.lock` together; CI refuses a PR that doesn't. After the merge and a passing test run, CI tags `v<version>` and publishes the wheel to the releases page. Dependabot PRs are exempt and ship in the next release.
+
+`constraints.txt` is `uv.lock` as pinned versions, for the `-c` in the install commands. Regenerate it whenever the lock changes; CI refuses a release PR whose copy is out of date:
+
+```bash
+uv export --format requirements-txt --no-hashes --no-emit-project --all-extras --no-header --quiet -o constraints.txt
+```
 
 The tests never download a model, render audio, or touch `~/podcasts` or `~/.podcaster`. The code is in `src/podcaster/`: `cli.py` is the command, `pipeline.py` writes, `render.py` gates and renders, `download.py` fetches models, `exits.py` holds the exit codes, and `paths.py` decides where everything lives. Engines, writers and modes each have a registry folder, and `template/` is what `podgen init` copies.
 

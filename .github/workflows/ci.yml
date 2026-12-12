@@ -62,6 +62,18 @@ jobs:
           git show "origin/${BASE_REF}:pyproject.toml" > "$RUNNER_TEMP/base-pyproject.toml"
           python3 .github/scripts/version_bump.py check "$RUNNER_TEMP/base-pyproject.toml" pyproject.toml
 
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+
+      # `uv tool install` ignores uv.lock, so each release ships constraints.txt, the lock as
+      # pinned versions, and the README installs with -c. A release must carry a current one.
+      - name: constraints.txt matches uv.lock
+        run: |
+          uv export --format requirements-txt --no-hashes --no-emit-project --all-extras --no-header --quiet -o "$RUNNER_TEMP/constraints.txt"
+          if ! diff -u constraints.txt "$RUNNER_TEMP/constraints.txt"; then
+            echo "::error::constraints.txt is out of date with uv.lock. Regenerate it with the uv export command in the README's Development section and commit it."
+            exit 1
+          fi
+
   release:
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
