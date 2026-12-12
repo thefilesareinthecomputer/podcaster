@@ -28,3 +28,10 @@ __archive/
 _archive/
 tasks/
 .claude/
+
+# repo standard
+!.env.example
+*.local.*
+.claude/settings.local.json
+.claude/inbox/
+.kg/
