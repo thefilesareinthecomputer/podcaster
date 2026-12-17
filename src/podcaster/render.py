@@ -647,6 +647,103 @@ def sections_line(planned: list[dict]) -> str:
     return "sections: " + "; ".join(parts)
 
 
+@dataclass
+class Grounding:
+    """One grounding gate's outcome: its report, whether it failed or was skipped, and coverage."""
+
+    report: list[str] = field(default_factory=list)
+    failed: bool = False
+    skipped: str | None = None
+    coverage: list[dict] | None = None
+    coverage_reason: str | None = None
+
+
+def grounding_gate(
+    text: str,
+    meta: dict,
+    root: Path,
+    cfg: dict,
+    strategy: str,
+    mode_name: str,
+    sources: list[Path],
+    context: list[Path],
+) -> Grounding | int:
+    """The grounding gate, printing its report to stderr. Returns exit 10 for a strategy not built.
+
+    The mode's strategy decides whether the script's claims are checked at all; the gate never
+    tests a mode name. The sources come from the script's own frontmatter, so a saved script is
+    checked against the same files it was written from. Coverage is measured only where the
+    gate reads the sources, so no mode opens a file it would not open anyway.
+    """
+    result = Grounding()
+    checker = modes.grounding.checker(strategy)
+    # Only paths under the show or home are probed at all, so no mode says whether a path
+    # outside them exists.
+    allowed, refused = readable_sources(meta, root)
+    missing = [s for s in allowed if not s.exists()]
+    if checker is None:
+        result.skipped = f"skipped (mode {mode_name})"
+        result.coverage_reason = f"mode {mode_name} does not read its sources"
+        # A source this mode does not read is worth saying out loud, and nothing more.
+        for source in refused:
+            print(
+                f"sources: {source} is outside the show and home; not opened or checked (mode {mode_name})",
+                file=sys.stderr,
+            )
+        for source in missing:
+            print(f"sources: {source} not found (not needed for mode {mode_name})", file=sys.stderr)
+        return result
+    refusal = None
+    # Only a grounded mode opens these files, so the confinement lives here rather than at
+    # resolution: a mode that never reads a source has no business refusing one.
+    if refused:
+        refusal = (
+            f"grounding gate: mode {mode_name} will not open {refused[0]}; "
+            "a source must sit under the show root or under home"
+        )
+    elif not sources:
+        refusal = f"grounding gate: mode {mode_name} needs sources: in the script's frontmatter and none are listed"
+    elif missing:
+        refusal = (
+            f"grounding gate: mode {mode_name} needs every listed source and context file; "
+            f"{missing[0]} is not there"
+        )
+    else:
+        # Imported here, not at module scope: pipeline.py imports this module, so the
+        # dependency only runs one way at import time.
+        from podcaster import sources as source_readers
+        from podcaster.pipeline import SourceError, build_writer_input
+
+        try:
+            # The same cap the write step used. Without it the gate scores the script against
+            # material the writer never saw, so a claim that happens to appear in the cut-away
+            # part passes: the fail-open direction for a gate.
+            writer_input = build_writer_input(
+                [*sources, *context],
+                max_words=int(cfg.get("sources", {}).get("max_words", source_readers.DEFAULT_MAX_WORDS)),
+            )
+            findings = checker(text, writer_input)
+        except NotImplementedError as e:
+            # A strategy named by a mode but not built: the mode cannot run at all.
+            print(f"grounding gate: {e}", file=sys.stderr)
+            return exits.MODE
+        except (SourceError, OSError) as e:
+            refusal = f"grounding gate: {e}"
+        else:
+            result.coverage = grounding_check.coverage(text, writer_input, {s.name for s in sources})
+            result.report = grounding_check.format_report(findings).splitlines()
+            print("\n".join(result.report), file=sys.stderr)
+            if findings:
+                refusal = "grounding gate failed"
+    if refusal is not None:
+        print(refusal, file=sys.stderr)
+        result.report.append(refusal)
+        result.failed = True
+        if result.coverage is None:
+            result.coverage_reason = refusal
+    return result
+
+
 def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[str, bool]) -> Gated | int:
     """Read `script` and run the four script gates, printing each report to stderr.
 
@@ -714,102 +811,30 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
     print(rubric_report, file=sys.stderr)
     failed["rubric"] = rubric_report.splitlines() if rubric_findings else []
 
-    # The grounding gate. The mode's strategy decides whether the script's claims are checked
-    # at all; the gate never tests a mode name. The sources come from the script's own
-    # frontmatter, so a saved script is checked against the same files it was written from.
-    grounding_report: list[str] = []
-    grounding_skipped = None
-    # Coverage is measured only where the gate reads the sources, so no mode opens a file it
-    # would not open anyway; otherwise it is None and the reason says why.
-    coverage = None
-    coverage_reason = None
-    grounding_checker = modes.grounding.checker(mode_spec.grounding)
-    # Only paths under the show or home are probed at all, so no mode says whether a path
-    # outside them exists.
-    allowed, refused = readable_sources(meta, root)
-    missing = [s for s in allowed if not s.exists()]
-    if grounding_checker is None:
-        grounding_skipped = f"skipped (mode {mode_name})"
-        coverage_reason = f"mode {mode_name} does not read its sources"
-        # A source this mode does not read is worth saying out loud, and nothing more.
-        for source in refused:
-            print(
-                f"sources: {source} is outside the show and home; not opened or checked (mode {mode_name})",
-                file=sys.stderr,
-            )
-        for source in missing:
-            print(f"sources: {source} not found (not needed for mode {mode_name})", file=sys.stderr)
-    else:
-        refusal = None
-        # Only a grounded mode opens these files, so the confinement lives here rather than
-        # at resolution: a mode that never reads a source has no business refusing one.
-        if refused:
-            refusal = (
-                f"grounding gate: mode {mode_name} will not open {refused[0]}; "
-                "a source must sit under the show root or under home"
-            )
-        elif not sources:
-            refusal = (
-                f"grounding gate: mode {mode_name} needs sources: in the script's frontmatter "
-                "and none are listed"
-            )
-        elif missing:
-            refusal = (
-                f"grounding gate: mode {mode_name} needs every listed source and context file; "
-                f"{missing[0]} is not there"
-            )
-        else:
-            # Imported here, not at module scope: pipeline.py imports this module, so the
-            # dependency only runs one way at import time.
-            from podcaster import sources as source_readers
-            from podcaster.pipeline import SourceError, build_writer_input
-
-            try:
-                # The same cap the write step used. Without it the gate scores the script
-                # against material the writer never saw, so a claim that happens to appear in
-                # the cut-away part passes: the fail-open direction for a gate.
-                writer_input = build_writer_input(
-                    [*sources, *context],
-                    max_words=int(cfg.get("sources", {}).get("max_words", source_readers.DEFAULT_MAX_WORDS)),
-                )
-                findings = grounding_checker(text, writer_input)
-            except NotImplementedError as e:
-                # A strategy named by a mode but not built: the mode cannot run at all.
-                print(f"grounding gate: {e}", file=sys.stderr)
-                return exits.MODE
-            except (SourceError, OSError) as e:
-                refusal = f"grounding gate: {e}"
-            else:
-                coverage = grounding_check.coverage(text, writer_input, {s.name for s in sources})
-                grounding_report = grounding_check.format_report(findings).splitlines()
-                print("\n".join(grounding_report), file=sys.stderr)
-                if findings:
-                    refusal = "grounding gate failed"
-        if refusal is not None:
-            print(refusal, file=sys.stderr)
-            grounding_report.append(refusal)
-            if coverage is None:
-                coverage_reason = refusal
-        failed["grounding"] = grounding_report if refusal is not None else []
+    grounding = grounding_gate(text, meta, root, cfg, mode_spec.grounding, mode_name, sources, context)
+    if isinstance(grounding, int):
+        return grounding
+    if grounding.skipped is None:
+        failed["grounding"] = grounding.report if grounding.failed else []
 
     gated = Gated(0, script_bytes, text, meta, turns, mode_name, sources, context)
     # Measured, not gated: how the words fell against the plan the outline states.
     gated.metrics = dict(
         metrics(turns),
         sections=sections(text, cfg["outline"]),
-        coverage=coverage,
-        coverage_reason=coverage_reason,
+        coverage=grounding.coverage,
+        coverage_reason=grounding.coverage_reason,
     )
     print(sections_line(gated.metrics["sections"]), file=sys.stderr)
     gated.reports = {
         "structure": failed["structure"],
         "slop": slop_report,
         "rubric": rubric_report.splitlines(),
-        "grounding": grounding_report,
+        "grounding": grounding.report,
     }
     for gate in GATE_EXITS:
-        if gate == "grounding" and grounding_skipped:
-            gated.results[gate] = grounding_skipped
+        if gate == "grounding" and grounding.skipped:
+            gated.results[gate] = grounding.skipped
         elif not failed.get(gate):
             gated.results[gate] = "passed"
         elif allow.get(gate):
@@ -839,6 +864,8 @@ def render_args(args: argparse.Namespace) -> int:
         return cfg
 
     host_engine_names = host_engines(cfg, args.engine)
+    # The distinct engines, in host order: each is loaded, preflighted and marked once.
+    render_engines = list(dict.fromkeys(host_engine_names.values()))
     unknown = sorted(set(host_engine_names.values()) - set(engines.ENGINES))
     if unknown:
         print(
@@ -863,18 +890,18 @@ def render_args(args: argparse.Namespace) -> int:
     # with the script. Each distinct engine is loaded once, after its machine-size check.
     loaded: dict[str, object] = {}
     try:
-        for name in dict.fromkeys(host_engine_names.values()):
+        for name in render_engines:
             loaded[name] = engines.load(name)
     except engines.EngineUnavailable as e:
         print(f"engine unavailable: {e}", file=sys.stderr)
         return exits.ENGINE_UNAVAILABLE
-    engine_slug = "+".join(dict.fromkeys(host_engine_names.values()))
+    engine_slug = "+".join(render_engines)
     script_bytes, text, meta, turns = gated.script_bytes, gated.text, gated.meta, gated.turns
     mode_name, sources = gated.mode_name, gated.sources
 
     # Every engine this render loads is resident at once, so the preflight asks for all of them.
     fits, memory_report = preflight(
-        [engines.ENGINES[n] for n in dict.fromkeys(host_engine_names.values())], word_count(turns), cfg
+        [engines.ENGINES[n] for n in render_engines], word_count(turns), cfg
     )
     print(memory_report, file=sys.stderr)
     if not fits:
@@ -883,7 +910,6 @@ def render_args(args: argparse.Namespace) -> int:
     # Fixture-first is per engine, so a two-engine render needs a marker for each: a proven
     # kokoro must not unlock a first full-length higgs render.
     marker_dir = FIRST_RENDER_DIR
-    render_engines = list(dict.fromkeys(host_engine_names.values()))
     proven = {n: first_render_marker(n, marker_dir).exists() for n in render_engines}
     for name in render_engines:
         gate_ok, gate_report = fixture_gate(args.script, name, args.first_render_ok, marker_dir)

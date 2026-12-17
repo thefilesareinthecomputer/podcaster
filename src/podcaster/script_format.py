@@ -58,14 +58,14 @@ def turns_with_lines(text: str, refuse_dash: bool = False) -> list[tuple[int, Tu
         m = TAG.match(line)
         if not m:
             raise ScriptError(f"line {i}: expected a line starting with [S1] or [S2]")
-        text = m.group(2).strip()
+        said = m.group(2).strip()
         # A turn is passed to an engine as an argv element, and `say` reads a leading dash as
         # an option however it was quoted, so `[S1] -o /tmp/x` would redirect its output.
         # Turn text is model-generated from source material now, so this is refused here
         # rather than per engine.
-        if refuse_dash and text.startswith("-"):
+        if refuse_dash and said.startswith("-"):
             raise ScriptError(f"line {i}: a turn cannot start with '-'; it reads as an option to the engine")
-        pairs.append((i, Turn(speaker=m.group(1), text=text)))
+        pairs.append((i, Turn(speaker=m.group(1), text=said)))
     if not pairs:
         raise ScriptError("no turns found")
     return pairs
