@@ -24,7 +24,7 @@ import wave
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from podcaster import engines, exits, grounding_check, guard, modes, paths, script_rubric
+from podcaster import engines, exits, grounding_check, guard, modes, paths, script_rubric, script_tells
 from podcaster.script_format import (
     ScriptError,
     gap_plan,
@@ -138,6 +138,11 @@ def load_config(path: Path) -> dict:
         except tomllib.TOMLDecodeError as e:
             raise ConfigError(f"{path} is not valid TOML: {e}") from e
     root = path.parent
+    # Both tables are read and given defaults below, so a key written as a plain value instead of a
+    # table is refused here with what to write, not left to fail as a traceback.
+    for table in ("render", "rubric"):
+        if table in cfg and not isinstance(cfg[table], dict):
+            raise ConfigError(f"{path}: [{table}] must be a table of settings, got {cfg[table]!r}; write it as a [{table}] section")
     # A show's own files stay inside the show. Allowing all of home would let a show someone
     # else assembled name ~/.ssh/... as a prompt file and put it into the writer's brief.
     for table, key in PATH_KEYS:
@@ -163,6 +168,15 @@ def load_config(path: Path) -> dict:
     bitrate = render_cfg.get("mp3_bitrate", "96k")
     if not isinstance(bitrate, str) or not re.fullmatch(r"\d{2,3}k", bitrate):
         raise ConfigError(f'{path}: [render] mp3_bitrate must be a rate like "96k" or "128k", got {bitrate!r}')
+    # Which pronouns mean the listener in the rubric's address axis: a show's fact, so it lives
+    # in the show's config, as whole lowercase words. Empty means the axis checks nothing.
+    rubric_cfg = cfg.setdefault("rubric", {})
+    pronouns = rubric_cfg.setdefault("listener_pronouns", [])
+    if not isinstance(pronouns, list) or not all(isinstance(p, str) and re.fullmatch(r"[A-Za-z']+", p) for p in pronouns):
+        raise ConfigError(
+            f'{path}: [rubric] listener_pronouns must be a list of single words like ["they", "them", "their"], got {pronouns!r}'
+        )
+    rubric_cfg["listener_pronouns"] = [p.lower() for p in pronouns]
     try:
         # Merged over the defaults here, once, so a bad weight is a config error for every
         # command and no later step has to find it.
@@ -414,12 +428,12 @@ def fixture_gate(
 
 SLOP_CHECK = paths.SLOP_CHECK
 SLOP_TIMEOUT_S = 60  # a long script lints in under a second; past this the linter is stuck
-HARD_CATEGORIES = {"symbol", "filler", "sycophancy", "meta", "hedge", "emoji"}
+HARD_CATEGORIES = {"symbol", "filler", "sycophancy", "meta", "hedge", "emoji", "tell"}
 CADENCE_WORDS_PER_HIT = 400  # more than one antithesis per 400 words fails
 
 
 def slop_gate(script: Path, words: int, checker: Path = SLOP_CHECK) -> tuple[bool, str]:
-    """Run the slop linter. Return (ok, report). Hard categories and cadence density fail; handwave only warns.
+    """Run the slop linter and the dialogue tells check. Return (ok, report). Hard categories and cadence density fail; handwave only warns.
 
     A missing linter is a supported state, not an error: the gate skips with a message and the
     render continues. The linter ships vendored in the package at vendor/slop_check.py. It is
@@ -445,6 +459,9 @@ def slop_gate(script: Path, words: int, checker: Path = SLOP_CHECK) -> tuple[boo
         findings = json.loads(proc.stdout or "[]")
     except json.JSONDecodeError:
         return False, f"slop gate: could not parse linter output\n{proc.stdout}{proc.stderr}"
+    # The dialogue tells the rules ban by name and the vendored linter, which is never edited
+    # here, does not know: script_tells.py, counted as hard findings.
+    findings += script_tells.find(script.read_text(encoding="utf-8"))
     hard = [f for f in findings if f.get("category") in HARD_CATEGORIES]
     cadence = [f for f in findings if f.get("category") == "cadence"]
     other = [f for f in findings if f not in hard and f not in cadence]
@@ -639,6 +656,18 @@ class Gated:
     metrics: dict = field(default_factory=dict)
 
 
+def metrics_line(m: dict) -> str:
+    """One stderr line of the script measures, for render and plain check alike."""
+    opener = m["top_opener"]
+    return (
+        f"metrics: distinct2 {m['distinct_2']:.2f}, mattr {m['mattr_50']:.2f}, "
+        f"turn words mean {m['turn_words_mean']:.0f} max {m['turn_words_max']}, "
+        f"turn length cv {m['turn_length_cv']:.2f}, top opener {opener['text']!r} x{opener['count']}, "
+        f"contrasts {m['contrast_count']}, "
+        f"questions {m['question_share']:.0%}, S1 share {m['turn_share'].get('S1', 0):.0%}"
+    )
+
+
 def sections_line(planned: list[dict]) -> str:
     """One stderr line: each planned question's size and its share of the words against its plan."""
     if not planned:
@@ -811,8 +840,10 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
     failed["slop"] = [] if ok else report.splitlines()
     slop_report = report.splitlines()
 
-    rubric_findings = script_rubric.check(text, mode_spec.rubric_weights)
-    rubric_report = script_rubric.format_report(rubric_findings)
+    pronouns = cfg["rubric"]["listener_pronouns"]
+    rubric_findings = script_rubric.check(text, mode_spec.rubric_weights, listener_pronouns=pronouns)
+    address_on = bool(dict(script_rubric.DEFAULT_WEIGHTS, **mode_spec.rubric_weights).get("address", 0.0))
+    rubric_report = script_rubric.format_report(rubric_findings, address_skipped=address_on and not pronouns)
     print(rubric_report, file=sys.stderr)
     failed["rubric"] = rubric_report.splitlines() if rubric_findings else []
 
@@ -1130,13 +1161,7 @@ def render_args(args: argparse.Namespace) -> int:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(f"{time.strftime('%Y-%m-%d')} {args.script}\n")
 
-    m = gated.metrics
-    print(
-        f"metrics: distinct2 {m['distinct_2']:.2f}, mattr {m['mattr_50']:.2f}, "
-        f"turn words mean {m['turn_words_mean']:.0f} max {m['turn_words_max']}, "
-        f"questions {m['question_share']:.0%}, S1 share {m['turn_share'].get('S1', 0):.0%}",
-        file=sys.stderr,
-    )
+    print(metrics_line(gated.metrics), file=sys.stderr)
     log = render_log(args, gated, engine_slug, host_engine_names, voices, gate_result, done, render_s, final_wav, script_copy)
     (out_dir / f"{stem}.json").write_text(json.dumps(log, indent=2) + "\n")
     print(json.dumps(log, indent=2))
@@ -1218,6 +1243,7 @@ def check_main(argv: list[str] | None = None) -> int:
             )
         )
     else:
+        print(metrics_line(gated.metrics), file=sys.stderr)
         for gate in GATE_EXITS:
             print(f"{gate} {gated.results[gate]}")
     return gated.code

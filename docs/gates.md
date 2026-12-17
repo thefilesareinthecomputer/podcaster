@@ -40,6 +40,10 @@ Failures print with turn numbers.
 - "X, not Y" antitheses fail above `max(2, words / 400)` per script.
 - Handwave words warn but do not fail.
 
+The gate also runs podcaster's own dialogue tells check, `src/podcaster/script_tells.py`, and every finding it makes fails.
+It catches what the writing rules ban by name and the linter misses: a bare "Exactly." or "Absolutely.", stock lines and teasers such as "here's the thing" or "nobody saw it coming", and show furniture such as "welcome back" or "thanks for listening".
+Like the linter, its list is not configurable.
+
 `--allow-slop` is meant for a verbatim quote. State the reason when you use it.
 
 The linter is a single stdlib-only file vendored from the author's
@@ -55,7 +59,7 @@ Do not edit it in place.
 
 - `spine`: a `# spine:` comment line between the frontmatter and the first turn.
 - `turn_length`: every turn falls inside the 20 to 45 word band.
-- `address`: no sentence calls the listener "you" and refers to them in the third person at once.
+- `address`: no sentence calls the listener "you" and refers to them in the third person at once. Which third-person words mean the listener is the show's `[rubric] listener_pronouns` in `config.toml`; the template leaves it empty, and then the axis checks nothing and its report says so.
 
 Each mode weights the axes, and a weight of 0.0 skips that axis.
 

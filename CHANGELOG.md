@@ -3,6 +3,33 @@
 What each release changes, newest first. Work merged into `develop` goes under Unreleased;
 the release PR into `main` turns that heading into the version.
 
+## Unreleased
+
+- The slop gate also runs a dialogue tells check (`script_tells.py`) and fails, exit 3, on what the
+  writing rules ban by name and the vendored linter missed: a bare "Exactly." or "Absolutely.",
+  stock lines and teasers ("here's the thing", "nobody saw it coming"), and show furniture
+  ("welcome back", "thanks for listening"). `--allow-slop` bypasses it as before.
+- `metrics` (render log and `check --json`) gains `top_opener`, `turn_length_cv` and
+  `contrast_count`; plain `podgen check` now prints the metrics line. Logged, not gated.
+- The rubric's address axis reads which pronouns mean the listener from a show's
+  `[rubric] listener_pronouns`. The template leaves it empty, so a new show's address axis checks
+  nothing and its report says so. A show that relied on the built-in he/him/his sets
+  `listener_pronouns = ["he", "him", "his"]` to keep the check.
+- The template's prompts no longer give every episode one shape: no required opening scene or
+  last-two-turn payoff, devices on a budget, the second host no longer the skeptic by default,
+  and examples that open differently and model none of the banned tells. The briefs carry only
+  what is particular to their mode; the shared craft is in `rules.md`. Each format opens and ends
+  its own way, and a new `walkthrough` format takes a book or a paper in the author's order.
+  Existing shows keep their own prompts and formats; copy from a fresh `podgen init` to adopt.
+- `podgen write`'s instruction for a person or agent writing the script now names the show's
+  rules file and both persona files beside the mode's brief, since the template's briefs no longer
+  repeat the shared rules.
+- A `[render]` or `[rubric]` written as a plain value instead of a table is a config error
+  (exit 1) naming the table, instead of a traceback.
+- `tools/narrative_compare.py` (development only, not installed) compares two sets of scripts on
+  tells, slop findings, opening kinds, the second turn and outline questions, and checks a folder
+  of blind A/B pairs.
+
 ## v0.6.0 - 2026-12-16
 
 - The render log and `podgen check --json` list the `context` files the script's frontmatter

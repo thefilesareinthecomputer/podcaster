@@ -108,7 +108,7 @@ If a gate refuses the script, the message names the turn or line and the problem
 - **Sources** can be files or folders, anywhere on disk: `.md`, `.txt`, `.pdf`, `.html` and `.url` (a list of links, fetched only with `--fetch`).
 - **Episode names** are free labels used in file names. Scripts are saved as `<show>/scripts/<date>-<episode>.md`, dated today unless you pass `--date YYYY-MM-DD`. Pass the same `--date` if you finish a script after midnight.
 - **Modes** pick the kind of episode. `briefing`, the default, is a two-host conversation about your material. `digest` summarizes documents, and its gate checks every number and name against them.
-- **Shape and length.** `--format` picks `deep-dive` (default), `brief` (one host), `critique` or `debate`. `--length short` or `long` scales the word budget by 0.5 or 1.6. `--focus "..."` adds one instruction for this episode.
+- **Shape and length.** `--format` picks `deep-dive` (default), `brief` (one host), `critique`, `debate` or `walkthrough` (a book or paper, in the author's order); each opens and ends its own way. `--length short` or `long` scales the word budget by 0.5 or 1.6. `--focus "..."` adds one instruction for this episode.
 
 <details>
 <summary><b>What a script looks like</b></summary>
@@ -335,6 +335,13 @@ An urgent fix takes the same route. Revert or finish unready work on `develop`, 
 
 ```bash
 uv export --format requirements-txt --no-hashes --no-dev --no-emit-project --all-extras --no-header --quiet -o constraints.txt
+```
+
+**Comparing two versions of the template.** `tools/narrative_compare.py` measures two folders of scripts written from the same material, one under each version of the prompts. It exits 0 only when the new set has no dialogue tells, no more than one slop finding beyond the old set, more kinds of opening, fewer stock second-turn replies, and every `# q:` line worded as a question. `--pairs DIR` checks a folder of blind A/B pairs and its `KEY.md` before a person reads them. It is a development tool and is not installed with podgen.
+
+```bash
+uv run python tools/narrative_compare.py old-scripts/ new-scripts/ --json
+uv run python tools/narrative_compare.py --pairs pairs/
 ```
 
 **A test build of `develop`** installs the working tree as the real `podgen`, from a clean tree (untracked files count). Its `podgen --version` shows the `.dev` version. Reinstall a tag from [Install](#install) to go back to the release.
