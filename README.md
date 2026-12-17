@@ -251,6 +251,7 @@ Your shows are outside the install, so an update never touches them.
 | 15 | a model download failed or could not start (network, a refused repo, or `HF_HUB_OFFLINE` set) |
 | 16 | unexpected fault; set `PODGEN_DEBUG=1` for the traceback, and report it |
 | 17 | this computer is not a Mac with Apple Silicon, which podgen needs |
+| 18 | the mp3 encode failed after the render; the wav is kept and its path printed |
 | 130 | interrupted with Ctrl-C |
 | 141 | the reader of stdout went away, as when the output is piped into `head` |
 

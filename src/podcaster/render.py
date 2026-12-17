@@ -931,7 +931,13 @@ def render_args(args: argparse.Namespace) -> int:
     gaps_cfg = rcfg.get("gaps") or {"default_ms": rcfg.get("gap_ms", 350)}
     plan = gap_plan(turns, section_starts(text), gaps_cfg)
     audio_s = stitch(turn_wavs, final_wav, plan)
-    mp3 = to_mp3(final_wav, final_wav.with_suffix(".mp3"), rcfg["mp3_bitrate"])
+    mp3_failed = None
+    try:
+        mp3 = to_mp3(final_wav, final_wav.with_suffix(".mp3"), rcfg["mp3_bitrate"])
+    except subprocess.CalledProcessError as e:
+        mp3, mp3_failed = None, f"ffmpeg exited {e.returncode}"
+    except subprocess.TimeoutExpired:
+        mp3, mp3_failed = None, "ffmpeg ran past its time limit"
     if not args.keep_turns:
         shutil.rmtree(turn_dir, ignore_errors=True)
 
@@ -986,6 +992,13 @@ def render_args(args: argparse.Namespace) -> int:
     }
     (out_dir / f"{stem}.json").write_text(json.dumps(log, indent=2) + "\n")
     print(json.dumps(log, indent=2))
+    if mp3_failed:
+        print(
+            f"mp3 failed: {mp3_failed}; the wav is kept at {final_wav}. Encode it with: "
+            f"ffmpeg -i {final_wav} -b:a {rcfg['mp3_bitrate']} {final_wav.with_suffix('.mp3')}",
+            file=sys.stderr,
+        )
+        return exits.MP3_FAILED
     return 0
 
 

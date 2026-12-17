@@ -24,6 +24,7 @@ DENIED = 14
 DOWNLOAD_FAILED = 15
 FAULT = 16  # an unexpected fault
 UNSUPPORTED = 17  # not macOS on Apple Silicon
+MP3_FAILED = 18  # the render finished and the wav is kept; only the mp3 encode failed
 INTERRUPTED = 130
 PIPE = 141  # 128 + SIGPIPE, what a shell reports for a reader that went away
 
@@ -46,6 +47,7 @@ MEANINGS: dict[int, str] = {
     DOWNLOAD_FAILED: "a model download failed or could not start (network, a refused repo, HF_HUB_OFFLINE set)",
     FAULT: "unexpected fault; set PODGEN_DEBUG=1 for the traceback",
     UNSUPPORTED: "this computer is not a Mac with Apple Silicon, which podgen needs",
+    MP3_FAILED: "the mp3 encode failed; the rendered wav is kept and named",
     INTERRUPTED: "interrupted with Ctrl-C",
     PIPE: "the reader of stdout went away (for example `| head`)",
 }
@@ -56,7 +58,7 @@ COMMON = (OK, USAGE, DENIED, FAULT, UNSUPPORTED, INTERRUPTED, PIPE)
 GATES = (SLOP, RUBRIC, GROUNDING, STRUCTURE)
 BY_COMMAND: dict[str, tuple[int, ...]] = {
     "check": (*COMMON, BAD_INPUT, MODE, *GATES),
-    "render": (*COMMON, BAD_INPUT, MODE, *GATES, MEMORY, FIRST_RENDER, BUSY, ENGINE_UNAVAILABLE),
+    "render": (*COMMON, BAD_INPUT, MODE, *GATES, MEMORY, FIRST_RENDER, BUSY, ENGINE_UNAVAILABLE, MP3_FAILED),
     "write": (*COMMON, BAD_INPUT, NO_SOURCE, SCRIPT_MISSING, MODE, BUSY),
     "download": (*COMMON, BAD_INPUT, DOWNLOAD_FAILED),
     "info": (*COMMON, BAD_INPUT),
