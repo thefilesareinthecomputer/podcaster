@@ -93,6 +93,16 @@ class Weights(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, r"\[outline\] long"):
                 script_format.outline_weights({"outline": {"long": bad}})
 
+    def test_a_weight_that_is_not_finite_is_refused(self):
+        for bad in (float("nan"), float("inf")):
+            with self.assertRaisesRegex(ValueError, r"\[outline\] short"):
+                script_format.outline_weights({"outline": {"short": bad}})
+
+    def test_an_outline_key_that_is_not_a_table_is_refused_rather_than_ignored(self):
+        for bad in (5, 0, False, "long", [1, 2, 3]):
+            with self.assertRaisesRegex(ValueError, r"\[outline\] must be a table"):
+                script_format.outline_weights({"outline": bad})
+
     def test_an_unknown_key_is_refused_with_the_valid_ones(self):
         with self.assertRaisesRegex(ValueError, "huge.*short, medium, long"):
             script_format.outline_weights({"outline": {"huge": 9}})

@@ -27,7 +27,7 @@ voices/*.wav
 __archive/
 _archive/
 tasks/
-kb/
+/kb/
 .claude/
 
 # repo standard

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -237,16 +238,19 @@ def outline_errors(text: str) -> list[str]:
 def outline_weights(cfg: dict) -> dict[str, float]:
     """The `[outline]` table merged over the defaults: how much budget each size is worth.
 
-    Raises ValueError naming the key for a weight that is not a positive number, or a key that
-    is not a size, since either would divide the budget wrongly without saying so.
+    Raises ValueError naming the key for a weight that is not a positive, finite number, a key
+    that is not a size, or an `outline` that is not a table, since each would divide the budget
+    wrongly without saying so.
     """
-    table = cfg.get("outline") or {}
+    table = cfg.get("outline", {})
+    if not isinstance(table, dict):
+        raise ValueError(f"[outline] must be a table of sizes ({', '.join(SIZES)}), got {table!r}")
     for key in table:
         if key not in SIZES:
             raise ValueError(f"[outline] {key} is not a size; the keys are {', '.join(SIZES)}")
     weights = dict(DEFAULT_WEIGHTS)
     for key, value in table.items():
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
             raise ValueError(f"[outline] {key} must be a positive number, got {value!r}")
         weights[key] = value
     return weights
