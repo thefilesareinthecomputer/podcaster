@@ -7,6 +7,8 @@ the release PR into `main` turns that heading into the version.
 
 - The render log and `podgen check --json` list the `context` files the gates read; `check --json`
   also lists the `sources`.
+- A mode that skips the grounding gate no longer checks whether a listed path outside the show and
+  home exists; it names such a path as outside instead of found or not found.
 - An outline question can carry a size: `# q(short): ...` or `# q(long): ...`, with a plain
   `# q: ...` as medium. The brief tells the writer how the word budget divides between them, by
   the weights in a show's new `[outline]` table (1, 2 and 3 unless set). A size other than those

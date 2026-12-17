@@ -690,18 +690,25 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
     coverage = None
     coverage_reason = None
     grounding_checker = modes.grounding.checker(mode_spec.grounding)
-    missing = [s for s in [*sources, *context] if not s.exists()]
+    # Only paths under the show or home are probed at all, so no mode says whether a path
+    # outside them exists.
+    allowed, refused = readable_sources(meta, root)
+    missing = [s for s in allowed if not s.exists()]
     if grounding_checker is None:
         grounding_skipped = f"skipped (mode {mode_name})"
         coverage_reason = f"mode {mode_name} does not read its sources"
         # A source this mode does not read is worth saying out loud, and nothing more.
+        for source in refused:
+            print(
+                f"sources: {source} is outside the show and home; not opened or checked (mode {mode_name})",
+                file=sys.stderr,
+            )
         for source in missing:
             print(f"sources: {source} not found (not needed for mode {mode_name})", file=sys.stderr)
     else:
         refusal = None
         # Only a grounded mode opens these files, so the confinement lives here rather than
         # at resolution: a mode that never reads a source has no business refusing one.
-        _, refused = readable_sources(meta, root)
         if refused:
             refusal = (
                 f"grounding gate: mode {mode_name} will not open {refused[0]}; "
@@ -997,8 +1004,9 @@ CHECK_EXAMPLES = """examples:
 
 stdout: one line per gate, `<gate> <result>` (passed, failed, or skipped with the reason),
 or with --json one object with `ok`, `exit_code`, the `sources` and `context` the gates read,
-a `gates` map of {result, report} and the script's `metrics`: `sections`, each planned question's words against its plan,
-`longest_statement_run`, and `coverage` of each source where the mode's grounding reads them.
+a `gates` map of {result, report} and the script's `metrics`: `sections` (each planned
+question's words against its plan), `longest_statement_run`, and `coverage` of each source
+where the mode's grounding reads them.
 Gate reports and one `sections:` line also go to stderr.
 """
 

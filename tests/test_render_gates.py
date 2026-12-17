@@ -253,7 +253,8 @@ class GroundingGate(RenderCase):
         self._assert_nothing_written()
 
     def test_a_briefing_script_naming_a_source_that_is_gone_renders_with_a_warning(self):
-        gone = self.root / "gone.md"
+        # Inside the show: a path outside the show and home is never probed (test_reports.py).
+        gone = support.SHOW / "in" / "gone.md"
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
             code = self._run(self._grounded("gone-briefing.md", mode="briefing", sources=str(gone)))
