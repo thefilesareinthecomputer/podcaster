@@ -12,8 +12,8 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
-import re
 import os
+import re
 import shlex
 import shutil
 import subprocess
