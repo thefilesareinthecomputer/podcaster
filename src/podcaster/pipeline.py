@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections import Counter
 import re
 import shutil
 import subprocess
@@ -41,13 +42,29 @@ class SourceError(ValueError):
 
 
 GIT_TIMEOUT_S = 30  # listing even a large repo takes well under a second
+# A folder handed to podgen may carry its own .git/config, and git runs some of its settings as
+# commands; these turn off the ones a read-only listing would otherwise run.
+GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
 LOCKFILES = {
     "uv.lock", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "pipfile.lock",
     "cargo.lock", "gemfile.lock", "composer.lock", "go.sum",
 }
 GENERATED_DIRS = ("vendor", "node_modules", "dist", "build", ".venv")
-SECRET_SUFFIXES = (".pem", ".key")
+KEY_FILE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".tfvars", ".tfstate", ".kdbx")
+KEY_FILE_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc", ".pgpass"}
+SECRET_DIRS = {"secrets", "secret", ".ssh", ".gnupg", "credentials"}
+# Shapes of a live credential in a file's first 8 KiB: a private key block and common token prefixes.
+CREDENTIAL = re.compile(
+    rb"PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"
+    rb"|\bsk-[A-Za-z0-9_-]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}"
+)
+MAX_SOURCE_BYTES = 1_000_000
 NOT_READ_SHOWN = 5
+
+
+def printable(text: str) -> str:
+    """A name from a repository, safe to print: control characters replaced with '?'."""
+    return "".join(ch if ch.isprintable() else "?" for ch in text)
 
 
 def git_tracked(folder: Path) -> list[Path] | None:
@@ -58,12 +75,14 @@ def git_tracked(folder: Path) -> list[Path] | None:
     """
     try:
         inside = subprocess.run(
-            ["git", "-C", str(folder), "rev-parse", "--is-inside-work-tree"],
+            ["git", *GIT_SAFE, "-C", str(folder), "rev-parse", "--is-inside-work-tree"],
             capture_output=True, text=True, timeout=GIT_TIMEOUT_S,
         )
         if inside.returncode != 0 or inside.stdout.strip() != "true":
             return None
-        listed = subprocess.run(["git", "-C", str(folder), "ls-files", "-z"], capture_output=True, timeout=GIT_TIMEOUT_S)
+        listed = subprocess.run(
+            ["git", *GIT_SAFE, "-C", str(folder), "ls-files", "-z"], capture_output=True, timeout=GIT_TIMEOUT_S
+        )
     except subprocess.TimeoutExpired as e:
         raise SourceError(f"git did not answer within {GIT_TIMEOUT_S}s for {folder}; check the repository there") from e
     if listed.returncode != 0:
@@ -71,26 +90,50 @@ def git_tracked(folder: Path) -> list[Path] | None:
     return [folder / rel for rel in listed.stdout.decode(errors="replace").split("\0") if rel]
 
 
-def code_skip_reason(path: Path, rel: str) -> str | None:
-    """Why a tracked file is not read into the brief, or None to read it."""
+def code_skip_reason(path: Path, rel: str, folder: Path) -> str | None:
+    """Why a tracked file is not read into the brief, or None to read it.
+
+    The brief goes to whoever writes the script, so a committed secret must not reach it. The
+    name, folder and content checks here are best effort: a secret in a file that matches none
+    of them is still read.
+    """
     name = path.name.lower()
     if path.is_symlink():
         return "a symlink; never followed"
+    # git lists from its index, so a parent folder swapped for a link, or an index entry with
+    # '..' in it, would otherwise reach outside the folder named.
+    if not path.resolve().is_relative_to(folder.resolve()):
+        return "resolves outside the folder; never followed"
     if not path.is_file():
-        return "tracked but not on disk"
+        return "tracked but not on disk (a submodule or a deleted file)"
     if name in LOCKFILES or name.endswith(".lock"):
         return "a lockfile"
-    parts = rel.split("/")[:-1]
+    folders = [part.lower() for part in rel.split("/")[:-1]]
     for d in GENERATED_DIRS:
-        if d in parts:
+        if d in folders:
             return f"under {d}/, vendored or generated code"
-    # The brief goes to whoever writes the script, so a committed secret must never reach it.
-    if name.startswith(".env") or name.endswith(SECRET_SUFFIXES) or "credential" in name or "secret" in name:
+    if (
+        name.startswith(".env")
+        or name.endswith(KEY_FILE_SUFFIXES)
+        or name in KEY_FILE_NAMES
+        or "credential" in name
+        or "secret" in name
+        or SECRET_DIRS.intersection(folders)
+    ):
         return "named like a secret; never read"
-    if path.suffix.lower() not in sources.PDF:
+    if path.suffix.lower() in sources.URLS:
+        return "a list of links; never fetched from a repository"
+    try:
+        if path.stat().st_size > MAX_SOURCE_BYTES:
+            return "larger than 1 MB"
         with open(path, "rb") as fh:
-            if b"\0" in fh.read(8192):
-                return "binary"
+            head = fh.read(8192)
+    except OSError as e:
+        return f"could not be read: {e.strerror or e}"
+    if CREDENTIAL.search(head):
+        return "holds what looks like a credential; never read"
+    if path.suffix.lower() not in sources.PDF and b"\0" in head:
+        return "binary"
     return None
 
 
@@ -99,9 +142,9 @@ def read_git_folder(folder: Path, tracked: list[Path]) -> list[Path]:
     found = []
     for f in sorted(tracked, key=lambda p: p.relative_to(folder).as_posix()):
         rel = f.relative_to(folder).as_posix()
-        reason = code_skip_reason(f, rel)
+        reason = code_skip_reason(f, rel, folder)
         if reason:
-            print(f"sources: skipped {rel}: {reason}", file=sys.stderr)
+            print(f"sources: skipped {printable(rel)}: {reason}", file=sys.stderr)
         else:
             found.append(f)
     if not found:
@@ -115,7 +158,7 @@ def note_not_read(folder: Path, candidates: list[Path], why: str) -> None:
         (p.name for p in candidates if sources.readable_file(p) and p.suffix.lower() not in SOURCE_SUFFIXES and not p.name.startswith(".")),
     )
     if left:
-        shown = ", ".join(left[:NOT_READ_SHOWN]) + (f" and {len(left) - NOT_READ_SHOWN} more" if len(left) > NOT_READ_SHOWN else "")
+        shown = ", ".join(printable(n) for n in left[:NOT_READ_SHOWN]) + (f" and {len(left) - NOT_READ_SHOWN} more" if len(left) > NOT_READ_SHOWN else "")
         print(
             f"sources: {why}; {len(left)} file(s) not read: {shown} (a plain folder gives only {' '.join(SOURCE_SUFFIXES)} files)",
             file=sys.stderr,
@@ -140,15 +183,19 @@ def resolve_sources(paths: list[Path], recursive: bool = False) -> list[Path]:
             found = [path]
         elif path.is_dir():
             tracked = git_tracked(path) if git else None
-            if tracked is not None:
+            if tracked:
                 found = read_git_folder(path, tracked)
             else:
+                if not git:
+                    why = f"git is not on PATH, so {path} is read as a plain folder"
+                elif tracked is None:
+                    why = f"{path} is not a git repository"
+                else:
+                    why = f"git tracks no files under {path}, so it is read as a plain folder"
+                    # Unusual enough to say even when nothing is left out: the folder sits in a repository.
+                    print(f"sources: {why}", file=sys.stderr)
                 candidates = list(path.rglob("*") if recursive else path.iterdir())
-                note_not_read(
-                    path,
-                    candidates,
-                    f"{path} is not a git repository" if git else f"git is not on PATH, so {path} is read as a plain folder",
-                )
+                note_not_read(path, candidates, why)
                 # sources.readable_file skips symlinks: a folder is pointed at material, not
                 # curated file by file, so a link out of it is the case to refuse.
                 found = sorted(
@@ -190,25 +237,28 @@ def select_by_questions(files: list[Path], questions: list[str], max_words: int)
     """
     if not questions:
         return files, []
-    texts = {}
+    texts: dict[Path, str] = {}
+    unreadable: dict[Path, str] = {}
     for f in files:
         try:
             texts[f] = sources.read_one(f, None)[0]
-        except Exception:
-            # build_writer_input reads it again and names why it was skipped; here it scores as empty.
+        except Exception as e:  # any reader failure (a corrupt PDF, a permission error) is named below
             texts[f] = ""
+            unreadable[f] = f"could not be read: {type(e).__name__}: {e}"
     counts = {f: len(texts[f].split()) for f in files}
     if sum(counts.values()) <= max_words:
         return files, []
-    tokens = {f: RANK_WORD.findall(f"{f.as_posix()} {texts[f]}".lower()) for f in files}
+    tokens = {f: Counter(RANK_WORD.findall(f"{f.as_posix()} {texts[f]}".lower())) for f in files}
     rankings = []
     for q in questions:
         terms = set(RANK_WORD.findall(q.lower())) - RANK_STOPWORDS
         scored = []
         for i, f in enumerate(files):
+            if f in unreadable:
+                continue
             held = terms.intersection(tokens[f])
             if held:
-                scored.append((-len(held), -sum(tokens[f].count(t) for t in held), i, f))
+                scored.append((-len(held), -sum(tokens[f][t] for t in held), i, f))
         rankings.append([f for *_, f in sorted(scored)])
     # Chosen before the loop empties the rankings: the fallback when nothing fits under the cap.
     first_best = next((r[0] for r in rankings if r), files[0])
@@ -230,7 +280,7 @@ def select_by_questions(files: list[Path], questions: list[str], max_words: int)
     if not kept:
         kept = [first_best]
         over.discard(first_best)
-    left = [(f, LEFT_OVER_CAP if f in over else LEFT_UNMATCHED) for f in files if f not in kept]
+    left = [(f, unreadable.get(f) or (LEFT_OVER_CAP if f in over else LEFT_UNMATCHED)) for f in files if f not in kept]
     return [f for f in files if f in kept], left
 
 
@@ -245,7 +295,8 @@ def marker_labels(source_files: list[Path]) -> list[str]:
     depth = [1] * len(parts)
     while True:
         labels = ["/".join(p[-d:]) for p, d in zip(parts, depth)]
-        clashing = [i for i, label in enumerate(labels) if labels.count(label) > 1 and depth[i] < len(parts[i])]
+        seen = Counter(labels)
+        clashing = [i for i, label in enumerate(labels) if seen[label] > 1 and depth[i] < len(parts[i])]
         if not clashing:
             return labels
         for i in clashing:
@@ -278,9 +329,9 @@ def build_writer_input(
     input with a visible marker rather than cutting silently.
     """
     labels = marker_labels(source_files)
-    for label in labels:
-        if labels.count(label) > 1:
-            raise SourceError(f"{label} is given twice as a source; name it once")
+    twice = [label for label, n in Counter(labels).items() if n > 1]
+    if twice:
+        raise SourceError(f"{twice[0]} is given twice as a source; name it once")
     blocks: list[str] = []
     for source, label in zip(source_files, labels):
         try:
@@ -783,6 +834,9 @@ def outline_questions(questions_file: Path | None, questions: list[str]) -> list
             raise ValueError(f"--questions: {questions_file} holds no questions; write one per line")
     found += [q.strip() for q in questions if q.strip()]
     for q in found:
+        # A line break would let a question write its own frontmatter key, which the gates trust.
+        if len(q.splitlines()) != 1 or not q.isprintable():
+            raise ValueError(f"a question must be one line of plain text, with no line break or control character: {q!r}")
         if "|" in q:
             raise ValueError(f"a question may not contain '|', which separates them in the script's frontmatter: {q!r}")
     return found
@@ -841,7 +895,7 @@ def run_args(args: argparse.Namespace) -> int:
     # Over the cap, the user's questions choose which sources the writer sees; each one left out is named.
     source_files, left_out = select_by_questions(source_files, args.outline, max_words)
     for f, why in left_out:
-        print(f"sources: left out {f.name}: {why}", file=sys.stderr)
+        print(f"sources: left out {printable(f.name)}: {why}", file=sys.stderr)
 
     try:
         fmt = episode_format(cfg, args.format)

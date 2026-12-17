@@ -6,7 +6,7 @@ the release PR into `main` turns that heading into the version.
 ## Unreleased
 
 - `podgen write` and `podgen run` take `--question TEXT` (repeatable) and `--questions FILE`: your own
-  questions become the episode's outline, in your order. The script records them as `questions:`
+  questions become the episode's outline, in your order. Each question is one line of plain text. The script records them as `questions:`
   and the structure gate (exit 12) refuses a script whose `# q:` lines are not those questions.
 - When the sources pass `[sources] max_words` and questions are given, the questions choose the
   sources: each file is scored per question by how many of its words the file and its path hold,
@@ -15,9 +15,13 @@ the release PR into `main` turns that heading into the version.
   questions the cap cuts as before. Sources that share a file name, such as a codebase's
   `__init__.py` files, are now marked by the shortest path that tells them apart instead of refused.
 - A `--source` folder inside a git repository is now read as code: every file git tracks under it,
-  subfolders included and of any suffix, skipping lockfiles, vendored or generated folders, files
-  named like secrets, binaries and symlinks, each named on stderr. A notes folder that sits inside a
-  git repository is read this way too. A folder outside git is read as before, and the files it
+  subfolders included and of any suffix, each skip named on stderr: lockfiles, vendored or generated
+  folders, files named like secrets or keys or under a secrets folder, files whose first 8 KiB hold
+  a private key block or a common token prefix, link lists, files over 1 MB, binaries, symlinks, and
+  anything that resolves outside the folder. The secret checks are best effort. git runs with the
+  repository's fsmonitor and hooks turned off, so a folder's own config runs nothing. A notes
+  folder that sits inside a git repository is read this way too; one git tracks nothing under is
+  read as a plain folder, and says so. A folder outside git is read as before, and the files it
   leaves out (such as code) are now named. A file of an unknown suffix named directly is read as
   text instead of as a list of URLs.
 - The slop gate also runs a dialogue tells check (`script_tells.py`) and fails, exit 3, on what the

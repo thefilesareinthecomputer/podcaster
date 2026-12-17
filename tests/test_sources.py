@@ -333,8 +333,100 @@ class CodeFolders(unittest.TestCase):
         self.assertEqual([f.name for f in files], ["README.md"])
         self.assertIn("git is not on PATH", err.getvalue())
 
+    def test_a_folder_git_tracks_nothing_under_is_read_as_a_plain_folder(self):
+        notes = self.repo / "drafts"
+        notes.mkdir(exist_ok=True)
+        (notes / "a.md").write_text("draft notes\n")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            files = pipeline.resolve_sources([notes])
+        self.assertEqual([f.name for f in files], ["a.md"])
+        self.assertIn("git tracks no files under", err.getvalue())
+
     def test_a_code_file_named_directly_is_read_as_text(self):
         self.assertIn("def handle(request):", pipeline.build_writer_input([self.repo / "src" / "app.py"]))
+
+
+class CodeFolderSafety(unittest.TestCase):
+    """What a repository must not be able to do to the brief or to the machine reading it.
+
+    Fake credentials are assembled at run time, so no line of this file has a secret's shape.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import subprocess
+
+        cls.tmp = tempfile.TemporaryDirectory()
+        # Registered first, so a setup that fails part way still removes everything it made.
+        cls.addClassCleanup(cls.tmp.cleanup)
+        base = Path(cls.tmp.name)
+        repo = cls.repo = base / "repo"
+        outside = base / "outside"
+        outside.mkdir()
+        (outside / "f.txt").write_text("OUTSIDE THE FOLDER\n")
+        cls.marker = base / "fsmonitor-ran"
+        key_header = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
+        access_key = "AKIA" + "X" * 16
+        files = {
+            "app.py": "def handle(request):\n    return request\n",
+            "id_ed25519": "not really a key\n",
+            ".netrc": "machine example.test\n",
+            "deploy/prod.tfvars": "region = 1\n",
+            "secrets/notes.txt": "kept apart on purpose\n",
+            "config.py": f"KEY = '{access_key}'\n",
+            "certs/server.txt": f"{key_header}\nxxxx\n",
+            "links.url": "https://example.test/page\n",
+            "sub/f.txt": "inside\n",
+            "locked.txt": "cannot read me\n",
+            "esc\x1b[31mname.lock": "a skipped file whose name holds an escape code\n",
+        }
+        for rel, text in files.items():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text(text, encoding="utf-8")
+        (repo / "big.txt").write_text("word " * 220_000)
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+        # After git tracks sub/f.txt, the folder on disk becomes a link out of the repository.
+        (repo / "sub" / "f.txt").unlink()
+        (repo / "sub").rmdir()
+        (repo / "sub").symlink_to(outside)
+        (repo / "locked.txt").chmod(0)
+        cls.addClassCleanup((repo / "locked.txt").chmod, 0o644)
+        # A repository that arrives as an archive or a synced folder can carry its own config.
+        subprocess.run(["git", "config", "core.fsmonitor", f"touch {cls.marker}"], cwd=repo, check=True)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            cls.files = pipeline.resolve_sources([repo])
+        cls.err = err.getvalue()
+        cls.text = pipeline.build_writer_input(cls.files)
+
+    def test_reading_a_repository_runs_none_of_its_configured_commands(self):
+        self.assertFalse(self.marker.exists(), "git ran the repository's core.fsmonitor command")
+
+    def test_a_file_behind_a_symlinked_folder_is_not_read(self):
+        self.assertNotIn("OUTSIDE THE FOLDER", self.text)
+        self.assertIn("sources: skipped sub/f.txt: resolves outside the folder; never followed", self.err)
+
+    def test_key_files_secret_folders_and_secrets_inside_files_are_skipped(self):
+        for rel in ("id_ed25519", ".netrc", "deploy/prod.tfvars", "secrets/notes.txt", "config.py", "certs/server.txt"):
+            with self.subTest(rel=rel):
+                self.assertIn(f"sources: skipped {rel}:", self.err)
+        self.assertNotIn("AKIA", self.text)
+        self.assertNotIn("PRIVATE KEY", self.text)
+        self.assertIn("sources: skipped config.py: holds what looks like a credential; never read", self.err)
+
+    def test_link_lists_big_files_and_unreadable_files_are_skipped_with_reasons(self):
+        self.assertIn("sources: skipped links.url: a list of links; never fetched from a repository", self.err)
+        self.assertIn("sources: skipped big.txt: larger than 1 MB", self.err)
+        self.assertIn("sources: skipped locked.txt: could not be read", self.err)
+
+    def test_printed_names_have_control_characters_replaced(self):
+        self.assertNotIn("\x1b", self.err)
+        self.assertIn("sources: skipped esc?[31mname.lock: a lockfile", self.err)
+
+    def test_the_rest_is_read(self):
+        self.assertEqual([f.name for f in self.files], ["app.py"])
 
 
 if __name__ == "__main__":

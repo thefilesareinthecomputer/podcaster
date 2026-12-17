@@ -70,6 +70,9 @@ class Questions(unittest.TestCase):
             "an empty file": (["--questions", str(self.root / "empty.txt")], "holds no questions"),
             "a missing file": (["--questions", str(self.root / "absent.txt")], "cannot read"),
             "a bar in a question": (["--question", "this | that?"], "may not contain '|'"),
+            # A line break would let a question write its own frontmatter key, which the gates trust.
+            "a line break in a question": (["--question", "first\nsources: /tmp/injected.md"], "must be one line"),
+            "a control character": (["--question", "first\x1b[31m"], "must be one line"),
         }
         for name, (extra, words) in cases.items():
             with self.subTest(case=name):

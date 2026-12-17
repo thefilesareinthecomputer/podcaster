@@ -61,6 +61,15 @@ class Ranking(unittest.TestCase):
                  "readme.md": "matched none of the questions"},
             )
 
+    def test_a_file_that_cannot_be_read_is_left_out_with_why(self):
+        broken = self.root / "broken.pdf"
+        broken.write_bytes(b"%PDF-1.4 not really a pdf")
+        self.addCleanup(broken.unlink)
+        kept, cut = pipeline.select_by_questions([*self.files, broken], [Q_LOCK, Q_AUDIO], 90)
+        reasons = {f.name: why for f, why in cut}
+        self.assertTrue(reasons["broken.pdf"].startswith("could not be read: "), reasons)
+        self.assertEqual([f.name for f in kept], ["audio.md", "guard.md"])
+
     def test_under_the_cap_nothing_is_ranked_or_cut(self):
         kept, cut = pipeline.select_by_questions(self.files, [Q_LOCK], 1000)
         self.assertEqual((kept, cut), (self.files, []))
