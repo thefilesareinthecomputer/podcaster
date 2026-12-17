@@ -30,12 +30,12 @@ def script(turns: list[str], sources: str = "~/podcasts/default/in/station.md") 
     return head + "\n".join(f"[S{1 + i % 2}] {t}" for i, t in enumerate(turns)) + "\n"
 
 
-# Even turns, one repeated opener, a tell in every other turn.
+# Even turns, one repeated opener, a tell in every other turn, and two antitheses the linter counts.
 OLD = script(
     [
         "So the volunteer has logged rain by hand since nineteen sixty-one and the county sensor sat four hundred feet away.",
         "Exactly. So the county sensor recorded nothing at all over that same wet month, and nobody went out to check it.",
-        "So the tipping bucket on the county unit had a wasp nest packed into its funnel for two full seasons of rain.",
+        "So the tipping bucket was the broken one, not the log book, a wasp nest, not a firmware fault, for two seasons.",
         "Exactly. So every reading it sent to the state carried a quality flag that nobody in the county office ever opened.",
     ]
 )
