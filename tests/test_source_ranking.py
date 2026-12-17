@@ -49,6 +49,18 @@ class Ranking(unittest.TestCase):
             "readme.md": "matched none of the questions",
         })
 
+    def test_when_no_match_fits_the_first_questions_best_is_kept_every_time(self):
+        # Both matching files are over a cap of 10; the first question's best match is guard.md
+        # (it holds stops, render and machine). The pick must not depend on set iteration order.
+        for _ in range(5):
+            kept, cut = pipeline.select_by_questions(self.files, [Q_LOCK], 10)
+            self.assertEqual([f.name for f in kept], ["guard.md"])
+            self.assertEqual(
+                {f.name: why for f, why in cut},
+                {"render.md": "over the word cap after better matches", "audio.md": "matched none of the questions",
+                 "readme.md": "matched none of the questions"},
+            )
+
     def test_under_the_cap_nothing_is_ranked_or_cut(self):
         kept, cut = pipeline.select_by_questions(self.files, [Q_LOCK], 1000)
         self.assertEqual((kept, cut), (self.files, []))

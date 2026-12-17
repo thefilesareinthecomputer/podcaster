@@ -407,7 +407,7 @@ class ModeWiring(unittest.TestCase):
                 ],
                 root,
             )
-            source_words = len(pipeline.build_writer_input([source]).split())
+            source_words = 4000  # the material, not counting its marker line
         expected = length.scaled(cfg["modes"]["digest"], cfg, source_words)
         fixed = CFG["episode"]["target_minutes"] * CFG["episode"]["words_per_minute"]
         self.assertEqual(code, 5)

@@ -185,8 +185,8 @@ def select_by_questions(files: list[Path], questions: list[str], max_words: int)
     each file scores, per question, the number of the question's words its text and path hold
     (then how often, then path order); the questions take turns picking their best file not yet
     taken, skipping any that would pass the cap, and a file no question matched is left out.
-    When nothing fits at all, the single best match for the first question is kept and cut at
-    the cap with the usual marker.
+    When nothing fits at all, the best match for the first question that matched anything is kept
+    and cut at the cap with the usual marker.
     """
     if not questions:
         return files, []
@@ -210,6 +210,8 @@ def select_by_questions(files: list[Path], questions: list[str], max_words: int)
             if held:
                 scored.append((-len(held), -sum(tokens[f].count(t) for t in held), i, f))
         rankings.append([f for *_, f in sorted(scored)])
+    # Chosen before the loop empties the rankings: the fallback when nothing fits under the cap.
+    first_best = next((r[0] for r in rankings if r), files[0])
     kept: list[Path] = []
     over: set[Path] = set()
     used = 0
@@ -226,9 +228,8 @@ def select_by_questions(files: list[Path], questions: list[str], max_words: int)
             else:
                 over.add(f)
     if not kept:
-        best = next((r for r in rankings if r), None) or next(iter(over), None) or files[0]
-        kept = [best]
-        over.discard(best)
+        kept = [first_best]
+        over.discard(first_best)
     left = [(f, LEFT_OVER_CAP if f in over else LEFT_UNMATCHED) for f in files if f not in kept]
     return [f for f in files if f in kept], left
 
@@ -307,19 +308,16 @@ def build_writer_input(
 
 
 def source_words(writer_input: str, context: list[Path] = ()) -> int:
-    """Words in the writer input, less each context block (its marker line and its text).
+    """Words of material in the writer input: each source's text, without its marker line, and
+    without the context blocks.
 
-    A scaled budget measures the material the episode is about; background would lengthen it.
+    A scaled budget measures the material the episode is about; background would lengthen it,
+    and a marker line is a label, not material, which is also how cap_blocks counts the cap.
     """
     from podcaster.grounding_check import split_sources
 
     names = {c.name for c in context}
-    background = sum(
-        len(SOURCE_MARKER.format(name=name).split()) + len(text.split())
-        for name, text in split_sources(writer_input)
-        if name in names
-    )
-    return len(writer_input.split()) - background
+    return sum(len(text.split()) for name, text in split_sources(writer_input) if name not in names)
 
 
 def cap_blocks(blocks: list[str], max_words: int) -> list[str]:
