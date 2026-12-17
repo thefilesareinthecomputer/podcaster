@@ -124,11 +124,13 @@ class Brief(unittest.TestCase):
 class CheckCommand(unittest.TestCase):
     """`podgen check` on a show made from the packaged template."""
 
-    def check(self, script_text: str, config_extra: str = ""):
+    def check(self, script_text: str, config_swap: tuple[str, str] | None = None):
         with support.show_at() as scripts:
-            if config_extra:
+            if config_swap:
                 cfg = scripts.parent / "config.toml"
-                cfg.write_text(cfg.read_text(encoding="utf-8") + config_extra, encoding="utf-8")
+                before = cfg.read_text(encoding="utf-8")
+                self.assertIn(config_swap[0], before)
+                cfg.write_text(before.replace(*config_swap), encoding="utf-8")
             scripts.mkdir(parents=True, exist_ok=True)
             script = scripts / "2026-01-01-A.md"
             script.write_text(script_text, encoding="utf-8")
@@ -148,7 +150,7 @@ class CheckCommand(unittest.TestCase):
         self.assertIn("short, medium or long", err)
 
     def test_a_bad_weight_in_the_shows_config_is_a_config_error(self):
-        code, _, err = self.check(support.fixture_script(["# q: which instrument was wrong?"]), "\n[outline]\nlong = 0\n")
+        code, _, err = self.check(support.fixture_script(["# q: which instrument was wrong?"]), ("long = 3", "long = 0"))
         self.assertEqual(code, exits.BAD_INPUT, err)
         self.assertIn("[outline] long", err)
 
