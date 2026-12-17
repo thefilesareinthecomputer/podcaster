@@ -1069,7 +1069,12 @@ def render_args(args: argparse.Namespace) -> int:
         )
         return exits.BAD_INPUT
 
-    allow = {gate: getattr(args, ALLOW_FLAGS[gate].removeprefix("--").replace("-", "_")) for gate in ALLOW_FLAGS}
+    allow = {
+        "structure": args.allow_structure_fail,
+        "slop": args.allow_slop,
+        "rubric": args.allow_rubric_fail,
+        "grounding": args.allow_ungrounded,
+    }
     gated = run_gates(args.script, cfg, args.mode, allow)
     if isinstance(gated, int):
         return gated
