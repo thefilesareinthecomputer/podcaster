@@ -206,6 +206,12 @@ def latest_script(date: str, episode: str, scripts_dir: Path) -> tuple[Path | No
     return (best[1], best[0]) if best else (None, 0)
 
 
+def writer_prompt_paths(cfg: dict) -> list[tuple[str, str]]:
+    """The show's rules file and persona files a writer reads beside the mode's brief, as (label, path)."""
+    wcfg = cfg.get("writer", {})
+    return [(label, wcfg[key]) for label, key in (("rules:", "rules"), ("[S1]:", "s1"), ("[S2]:", "s2")) if wcfg.get(key)]
+
+
 def episode_brief(cfg: dict, fmt: dict, focus: str, words: int, context: list[Path] = ()) -> str:
     """The shared episode brief: budget, format, structure, focus and the voices.
 
@@ -345,6 +351,9 @@ def write_instruction(
         "script missing: write it now, then rerun this command.",
         f"  mode:    {mode.spec.name} ({mode.spec.length} length strategy)",
         f"  brief:   {mode.brief}",
+        # The brief holds only what is particular to its mode; the show's shared rules and the
+        # two personas are the rest of what a writer reads, so they are named beside it.
+        *(f"  {label:<8} {path}" for label, path in writer_prompt_paths(cfg)),
         f"  target:  {target}",
         f"  budget:  about {words} words ({mode.spec.length} strategy{scaled}, {counted} words of source)",
         f"  gate:    the render refuses a script that fails the slop linter; run it before saving",

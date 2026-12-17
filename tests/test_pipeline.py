@@ -298,6 +298,20 @@ class ModeWiring(unittest.TestCase):
         self.assertIn(str(self.show / "prompts" / "briefs" / "briefing.md"), printed)
         self.assertIn(f"about {expected} words", printed)
 
+    def test_the_instruction_names_the_rules_and_both_personas_beside_the_brief(self):
+        # The template's briefs hold only what is particular to their mode; the shared craft is in
+        # rules.md and the personas, so a writer working from this instruction must be pointed at them.
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "notes.md").write_text("the source text\n")
+            code, printed = self.run_write(
+                ["--source", str(root / "notes.md"), "--date", "1999-01-01", "--episode", "A"], root
+            )
+        self.assertEqual(code, 5)
+        self.assertIn(f"  rules:   {self.show / 'prompts' / 'rules.md'}", printed)
+        self.assertIn(f"  [S1]:    {self.show / 'prompts' / 's1.md'}", printed)
+        self.assertIn(f"  [S2]:    {self.show / 'prompts' / 's2.md'}", printed)
+
     def test_unknown_mode_flag_is_a_usage_error_naming_the_choices_before_any_source_is_read(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
