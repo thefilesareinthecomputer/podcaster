@@ -112,10 +112,10 @@ class ShowRoot(unittest.TestCase):
     def test_a_show_config_cannot_name_a_prompt_file_elsewhere_in_home(self):
         # Allowing all of home would let a show someone else assembled read ~/.ssh/... into a brief.
         with tempfile.TemporaryDirectory(dir=Path.home()) as outside, tempfile.TemporaryDirectory() as d:
-            secret = Path(outside) / "id_key"
-            secret.write_text("not for a brief\n")
+            outside_file = Path(outside) / "id_key"
+            outside_file.write_text("not for a brief\n")
             show = Path(d)
-            (show / "config.toml").write_text(f'[writer]\nrules = "{secret}"\n')
+            (show / "config.toml").write_text(f'[writer]\nrules = "{outside_file}"\n')
             with self.assertRaises(KeyError) as ctx:
                 render.load_config(show / "config.toml")
             self.assertIn("writer.rules", str(ctx.exception))

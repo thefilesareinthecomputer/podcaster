@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import re
 import subprocess
 import sys
@@ -23,7 +22,7 @@ import time
 from typing import Callable
 
 from podcaster import guard
-from podcaster.engines import OFFLINE_ENV, pinned
+from podcaster.engines import EngineUnavailable, hold_offline, pinned
 from podcaster.guard import cap_mlx_memory
 from podcaster.script_format import OUTLINE
 from podcaster.writers import Brief, WriterUnavailable
@@ -202,8 +201,12 @@ def generate_script(brief: Brief, source_text: str, word_budget: int, model_id: 
     and is what a memory measurement should do.
     """
     # The writer never downloads: like a render, it loads from the local cache only, and
-    # `podgen download --writer mlx_lm` fills it. Set before mlx_lm imports huggingface_hub.
-    os.environ.update(OFFLINE_ENV)
+    # `podgen download --writer mlx_lm` fills it. Held before mlx_lm imports huggingface_hub,
+    # and refused if something already imported it online.
+    try:
+        hold_offline()
+    except EngineUnavailable as e:
+        raise WriterUnavailable(str(e)) from e
     try:
         from huggingface_hub.errors import LocalEntryNotFoundError
         from mlx_lm import load

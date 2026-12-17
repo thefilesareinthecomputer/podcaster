@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 import support
-from podcaster import guard, modes, pipeline, render
+from podcaster import exits, guard, modes, pipeline, render
 from podcaster.modes import length
 
 with open(support.TEMPLATE / "config.toml", "rb") as fh:
@@ -539,15 +539,15 @@ class WriterHandoff(unittest.TestCase):
         brief = writer.calls[0][0]
         self.assertFalse(hasattr(brief, "mode"))
 
-    def test_a_script_that_does_not_parse_exits_5_and_is_left_on_disk_to_read(self):
+    def test_a_script_that_does_not_parse_exits_19_and_is_left_on_disk_to_read(self):
         writer = FakeWriter()
         code, printed, rendered = self._run(writer, self.root, script="this is not a tagged script\n")
-        self.assertEqual(code, 5)
+        self.assertEqual(code, exits.WRITER_FAILED)
         rendered.assert_not_called()
         self.assertTrue((self.scripts / "1999-01-01-A.md").exists())
         self.assertIn("does not parse", printed)
 
-    def test_an_unavailable_writer_exits_5_without_writing_anything(self):
+    def test_an_unavailable_writer_exits_19_without_writing_anything(self):
         with (
             mock.patch.object(
                 pipeline.writers, "load", side_effect=pipeline.writers.WriterUnavailable("needs 24GB")
@@ -558,7 +558,7 @@ class WriterHandoff(unittest.TestCase):
                 ["--source", str(self.root / "notes.md"), "--date", "1999-01-01", "--episode", "A", "--writer", "mlx_lm"]
             )
         printed = "".join(str(c.args[0]) for c in err.write.call_args_list if c.args)
-        self.assertEqual(code, 5)
+        self.assertEqual(code, exits.WRITER_FAILED)
         self.assertIn("needs 24GB", printed)
         self.assertFalse((self.scripts / "1999-01-01-A.md").exists())
 

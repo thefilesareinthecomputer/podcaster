@@ -7,6 +7,9 @@ and mp3 with built-in or open-weight voices. Usage is in the README.
 If a local, untracked `tasks/` folder exists, read `tasks/todo.md` and `tasks/machines.md`
 first. They hold the current state and machine-specific notes.
 
+This repo's project vault is `kb/`; graduated docs are in `docs/`. The vault is local and
+untracked like `tasks/`; `docs/research/` holds the studies the design draws on.
+
 ## Core rule: generic engine, customized at the edges
 
 The package under `src/podcaster/` knows nothing about any subject, person, voice or episode.
@@ -27,8 +30,8 @@ layer. No subject names, personal references, voice ids or prompt text in code.
   `uv sync`, then `uv run python -m unittest discover -s tests -v`.
 - Users install a tagged release with a regular `uv tool install git+...@v<version>`, never an
   editable install, so nothing at run time may depend on the source tree.
-- The repo follows the uv tools SOP (agent-one's `tasks/SOP-uv-tools.md`, to become a
-  `~/.agents` standard); the README's Development section has the commands.
+- Branches, versions and releases follow these rules; the README's Development section has
+  the commands.
   - Work lands on `develop`, the default branch, by pull request.
   - `develop` carries a dev version (`X.Y.Z.devN`); CI's `dev-version` job refuses one without it.
   - `main` changes only by a release PR from `develop`: `uv version --bump stable`, CHANGELOG's
@@ -60,10 +63,10 @@ layer. No subject names, personal references, voice ids or prompt text in code.
 - Engines and writers live in memory-gated registries (`engines/`, `writers/`), modes in
   `modes/`. New ones register there, never inside `pipeline.py` or `render.py`.
 - Relative paths in a show's config resolve against the show folder and are confined to it;
-  only `sources:` may also point anywhere under home. Model ids must be in `mlx-community/`.
-  The slop linter and the fixture are not configurable.
-- A script's `sources:` frontmatter is written `~/...` for anything under home and absolute
-  otherwise. Never write a path relative to the working directory.
+  only a script's `sources:` and `context:` may also point anywhere under home. Model ids
+  must be in `mlx-community/`. The slop linter and the fixture are not configurable.
+- A script's `sources:` and `context:` frontmatter is written `~/...` for anything under home
+  and absolute otherwise. Never write a path relative to the working directory.
 - Six checks run before audio, each with its own exit code: structure (12), slop (3),
   rubric (6), grounding (7), memory preflight (8), fixture-first (9).
   `--allow-slop` is for a verbatim quote, with the reason stated.

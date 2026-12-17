@@ -31,6 +31,14 @@ hosts = 2
 minutes = 20
 structure = ["opening stances", "the evidence, host by host", "concessions", "closing, spine paid off"]
 
+# How the word budget divides between the outline's questions. A question's `# q` line may
+# carry a size, `# q(short): ...` or `# q(long): ...`; a plain `# q: ...` is medium. A budget of
+# 600 words over one question of each size gives them 100, 200 and 300.
+[outline]
+short = 1
+medium = 2
+long = 3
+
 [sources]
 max_words = 20000                 # the writer's material is cut here with a visible marker; .md .txt .pdf .html and .url files
 
@@ -108,6 +116,7 @@ kokoro_model = "mlx-community/Kokoro-82M-bf16"
 higgs_model = "mlx-community/higgs-audio-v2-3B-mlx-q8"
 sample_rate = 24000               # kokoro output rate; apple output is resampled to this
 mp3_bitrate = "96k"
+loudness_lufs = -16               # the finished episode is normalized to this integrated loudness (ffmpeg loudnorm)
 apple_rate_wpm = 175              # `say -r`, words per minute
 preflight_headroom_gb = 1.0       # free memory the preflight insists on beyond the estimated need
 

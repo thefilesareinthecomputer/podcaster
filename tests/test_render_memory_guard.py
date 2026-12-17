@@ -122,6 +122,7 @@ class MainGuard(unittest.TestCase):
             mock.patch.object(engines, "load", return_value=engine_obj),
             mock.patch.object(render, "slop_gate", return_value=(True, "skipped")),
             mock.patch.object(render, "to_mp3", return_value=None),
+            mock.patch.object(render, "normalize_loudness", return_value=None),
             mock.patch.object(render, "FIRST_RENDER_DIR", Path(out_dir) / "markers"),
         ):
             return render.main(["--script", str(FIXTURE), "--engine", "kokoro", "--out", str(out_dir)])
@@ -178,6 +179,7 @@ class FixtureFirst(unittest.TestCase):
             mock.patch.object(engines, "load", return_value=WritingEngine()),
             mock.patch.object(render, "slop_gate", return_value=(True, "skipped")),
             mock.patch.object(render, "to_mp3", return_value=None),
+            mock.patch.object(render, "normalize_loudness", return_value=None),
             mock.patch.object(render, "FIRST_RENDER_DIR", self.markers),
         ):
             which = ["--fixture"] if script is None else ["--script", str(script)]

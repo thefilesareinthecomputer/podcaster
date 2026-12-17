@@ -14,13 +14,12 @@ import sys
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from podcaster import exits, paths
+from podcaster import paths
 
 # The lock is per machine, not per checkout: two clones of this repo on one Mac must
 # contend for it, since the thing being guarded is the machine's memory, not the tree. It
 # lives in $PODGEN_HOME (paths.py), so a sandbox that cannot write home can give it a folder.
 LOCK_FILE = paths.LOCK_FILE
-EXIT_BUSY = exits.BUSY
 MLX_MEMORY_FRACTION = 0.75  # cap mlx at this share of physical memory so an overrun raises instead of swapping
 MLX_CACHE_GB = 4  # freed Metal buffers mlx may keep; measured: uncapped, a 3B TTS model held 50GB
 MODEL_NAMESPACE = "mlx-community/"  # the only Hugging Face namespace models are pulled from; AGENTS.md makes others ask-first
@@ -82,7 +81,13 @@ def single_instance(lock_file: Path | None = None):
         fh.close()
 
 
-def _vm_stat_pages(text: str) -> dict[str, int]:
+def run_vm_stat() -> str:
+    """`vm_stat`'s output: the page counts free_memory_gb and the render preflight read."""
+    return subprocess.run([VM_STAT], capture_output=True, text=True, check=True, timeout=SYSTEM_TOOL_TIMEOUT_S).stdout
+
+
+def vm_stat_pages(text: str) -> dict[str, int]:
+    """Each `Pages ...:` line of `vm_stat` output as a count. Each caller picks the keys it trusts."""
     pages = {}
     for line in text.splitlines():
         if ":" in line and line.startswith("Pages"):
@@ -91,11 +96,14 @@ def _vm_stat_pages(text: str) -> dict[str, int]:
     return pages
 
 
+def memsize_bytes() -> int:
+    """Installed memory, from `sysctl hw.memsize`."""
+    return int(subprocess.run([SYSCTL, "-n", "hw.memsize"], capture_output=True, text=True, check=True, timeout=SYSTEM_TOOL_TIMEOUT_S).stdout)
+
+
 def free_memory_gb(vm_stat_text: str | None = None, page_size: int = 16384) -> float:
     """Memory that can be claimed now: free, inactive, speculative and purgeable pages."""
-    if vm_stat_text is None:
-        vm_stat_text = subprocess.run([VM_STAT], capture_output=True, text=True, check=True, timeout=SYSTEM_TOOL_TIMEOUT_S).stdout
-    p = _vm_stat_pages(vm_stat_text)
+    p = vm_stat_pages(run_vm_stat() if vm_stat_text is None else vm_stat_text)
     claimable = sum(p.get(k, 0) for k in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"))
     return claimable * page_size / (1024**3)
 
@@ -118,7 +126,7 @@ def cap_mlx_memory(fraction: float = MLX_MEMORY_FRACTION) -> int:
     with a traceback; callers map the error to a refusal that names the reason."""
     import mlx.core as mx
 
-    total = int(subprocess.run([SYSCTL, "-n", "hw.memsize"], capture_output=True, text=True, check=True, timeout=SYSTEM_TOOL_TIMEOUT_S).stdout)
+    total = memsize_bytes()
     cap = int(total * fraction)
     mx.set_memory_limit(cap)
     mx.set_cache_limit(MLX_CACHE_GB * 1024**3)

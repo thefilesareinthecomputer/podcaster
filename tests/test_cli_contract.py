@@ -226,6 +226,7 @@ class RenderStdout(ShowCase):
             mock.patch.object(render, "slop_gate", return_value=(True, "skipped")),
             mock.patch.object(render, "free_memory_bytes", return_value=512 * render.GIB),
             mock.patch.object(render, "to_mp3", return_value=None),
+            mock.patch.object(render, "normalize_loudness", return_value=None),
         ):
             code, out, err = run_cli(
                 ["render", "--show", str(self.show), "--fixture", "--engine", "kokoro", "--out", str(self.root / "chatty")]
@@ -348,6 +349,14 @@ class Download(ShowCase):
         self.assertIn("[render] kokoro_revision", ctx.exception.args[0])
         cfg["render"]["kokoro_revision"] = "0" * 40
         self.assertEqual(download.wanted(cfg, None, None), [("mlx-community/Kokoro-82M-8bit", "engine kokoro", "0" * 40)])
+
+    def test_a_branch_or_tag_name_is_not_a_pin(self):
+        cfg = render.load_config(self.show / "config.toml")
+        for name in ("main", "v1.0", "a71e4d38"):
+            cfg["render"]["kokoro_revision"] = name
+            with self.subTest(revision=name), self.assertRaises(KeyError) as ctx:
+                download.wanted(cfg, None, None)
+            self.assertIn("full 40-character commit hash", ctx.exception.args[0])
 
     def _download(self, argv, snapshot):
         with mock.patch("huggingface_hub.snapshot_download", side_effect=snapshot), mock.patch.dict(os.environ, {"HF_HUB_OFFLINE": ""}):

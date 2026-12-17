@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 from podcaster import engines, exits, guard, modes, paths, render, sources, writers
-from podcaster.script_format import ScriptError, parse_script, strip_frontmatter
+from podcaster.script_format import ScriptError, outline_weights, parse_script, strip_frontmatter
 
 SOURCE_SUFFIXES = sources.EXTENSIONS  # .md .txt .pdf .html .htm .url
 
@@ -126,6 +126,22 @@ def build_writer_input(
     return "\n\n".join(blocks)
 
 
+def source_words(writer_input: str, context: list[Path] = ()) -> int:
+    """Words in the writer input, less each context block (its marker line and its text).
+
+    A scaled budget measures the material the episode is about; background would lengthen it.
+    """
+    from podcaster.grounding_check import split_sources
+
+    names = {c.name for c in context}
+    background = sum(
+        len(SOURCE_MARKER.format(name=name).split()) + len(text.split())
+        for name, text in split_sources(writer_input)
+        if name in names
+    )
+    return len(writer_input.split()) - background
+
+
 def cap_blocks(blocks: list[str], max_words: int) -> list[str]:
     """Trim marked blocks to `max_words` total, keeping every marker on its own line.
 
@@ -190,7 +206,7 @@ def latest_script(date: str, episode: str, scripts_dir: Path) -> tuple[Path | No
     return (best[1], best[0]) if best else (None, 0)
 
 
-def episode_brief(cfg: dict, fmt: dict, focus: str, words: int) -> str:
+def episode_brief(cfg: dict, fmt: dict, focus: str, words: int, context: list[Path] = ()) -> str:
     """The shared episode brief: budget, format, structure, focus and the voices.
 
     Built here rather than in a writer, because every writer gets the same text. `manual`
@@ -208,11 +224,15 @@ def episode_brief(cfg: dict, fmt: dict, focus: str, words: int) -> str:
         format=fmt["name"],
         focus=focus.strip(),
         hosts_voices=voices,
+        outline_weights=outline_weights(cfg),
+        context=[c.name for c in context],
     )
     return writers.brief(wcfg, words)
 
 
-def build_brief(cfg: dict, mode: modes.Mode, fmt: dict, focus: str, words: int) -> writers.Brief:
+def build_brief(
+    cfg: dict, mode: modes.Mode, fmt: dict, focus: str, words: int, context: list[Path] = ()
+) -> writers.Brief:
     """Read every prompt part off disk and hand them to the writer as text.
 
     This is the one place a prompt file is opened. A writer never learns a path, a mode name
@@ -230,17 +250,24 @@ def build_brief(cfg: dict, mode: modes.Mode, fmt: dict, focus: str, words: int) 
         mode_brief=mode.brief.read_text(encoding="utf-8"),
         rules=Path(rules_path).read_text(encoding="utf-8") if rules_path and Path(rules_path).is_file() else "",
         personas=personas,
-        episode=episode_brief(cfg, fmt, focus, words),
+        episode=episode_brief(cfg, fmt, focus, words, context),
     )
 
 
 def script_frontmatter(
-    date: str, episode: str, mode_name: str, source_files: list[Path], words: int, fmt: str = ""
+    date: str,
+    episode: str,
+    mode_name: str,
+    source_files: list[Path],
+    words: int,
+    fmt: str = "",
+    context: list[Path] = (),
 ) -> str:
     """The block a saved script opens with, so render.py can gate it with no live handoff.
 
     `mode` picks the rubric weights and the grounding strategy, `format` the host count the
-    structure gate expects, and `sources` the files the grounding checker reopens. Never a
+    structure gate expects, and `sources` the files the grounding checker reopens, with `context`
+    the background it reopens beside them. Never a
     path relative to the working directory, which would only reopen from the directory the
     run happened to start in; see portable_source_path for the two spellings used instead.
     """
@@ -254,6 +281,10 @@ def script_frontmatter(
         lines.append(f"format: {fmt}")
     lines += [
         f"sources: {', '.join(portable_source_path(s) for s in source_files)}",
+    ]
+    if context:
+        lines.append(f"context: {', '.join(portable_source_path(c) for c in context)}")
+    lines += [
         f"words: {words}",
         "---",
     ]
@@ -287,49 +318,48 @@ def episode_budget(cfg: dict, mode: modes.Mode, fmt: dict | None, scale: float, 
 
 
 def write_instruction(
-    date: str,
-    episode: str,
     target: Path,
     source_files: list[Path],
+    context: list[Path],
     cfg: dict,
     mode: modes.Mode,
-    fmt: dict | None = None,
-    scale: float = 1.0,
-    focus: str = "",
-    writer_input: str | None = None,
+    fmt: dict,
+    scale: float,
+    focus: str,
+    writer_input: str,
+    counted: int,
+    words: int,
+    frontmatter: str,
 ) -> str:
     """The mode, brief, target, budget, frontmatter and source paths, then the writer input.
 
-    The brief is the resolved mode's own file, not cfg["writer"]["brief"], and the word budget
-    comes from the mode's length strategy, which is told how many words the combined writer
-    input holds; `scale` is --length applied on top of whatever that strategy produced, so
-    there is one budget calculation with two inputs rather than two that disagree. The source
-    text is built by build_writer_input, whose marker format is the contract; the frontmatter
-    block is printed so the writer copies it verbatim and render.py
-    can resolve the mode and the sources from the saved script alone.
+    The caller computes the budget once, from the mode's length strategy told how many words of
+    source the writer input holds (`counted`), with `scale`, --length, on top; the same number
+    goes in the frontmatter, the brief and the JSON result. The brief is the resolved mode's
+    own file, the source text is build_writer_input's (whose marker format is the contract),
+    and the frontmatter block is printed so the writer copies it verbatim and render.py can
+    resolve the mode and the sources from the saved script alone.
     """
-    if writer_input is None:
-        writer_input = build_writer_input(source_files)
-    source_words = len(writer_input.split())
-    words = episode_budget(cfg, mode, fmt, scale, source_words)
     scaled = "" if scale == 1.0 else f", scaled by {scale}"
     lines = [
         "script missing: write it now, then rerun this command.",
         f"  mode:    {mode.spec.name} ({mode.spec.length} length strategy)",
         f"  brief:   {mode.brief}",
         f"  target:  {target}",
-        f"  budget:  about {words} words ({mode.spec.length} strategy{scaled}, {source_words} words of source)",
+        f"  budget:  about {words} words ({mode.spec.length} strategy{scaled}, {counted} words of source)",
         f"  gate:    the render refuses a script that fails the slop linter; run it before saving",
         "frontmatter: the script opens with exactly this block, then the spine line and the turns.",
         # The same block a registry writer's script gets, so a hand-written script and a
         # generated one are indistinguishable to the render.
-        script_frontmatter(date, episode, mode.spec.name, source_files, words, fmt["name"] if fmt else ""),
+        frontmatter,
         f"words: is the budget; replace it with the finished script's own count before saving.",
     ]
-    if fmt is not None:
-        lines += ["", episode_brief(cfg, fmt, focus, words)]
+    lines += ["", episode_brief(cfg, fmt, focus, words, context)]
     lines += ["", "sources:"]
     lines += [f"  {s}" for s in source_files]
+    if context:
+        lines += ["context (background, not counted in the budget):"]
+        lines += [f"  {c}" for c in context]
     lines += ["", writer_input]
     return "\n".join(lines)
 
@@ -353,6 +383,7 @@ this is `podgen write`: it prints the brief and exits 5. When it exists, it is r
 WRITE_EXAMPLES = """examples:
   podgen write --source ~/notes/project --episode A        # the brief; exit 5 until the script exists
   podgen write --source ~/notes/project --episode A --json # the same as one JSON object on stdout
+  podgen write --source ~/notes/project --context ~/notes/background --episode A   # background, not the subject
 
 stdout: the script's path once it exists, or with --json one object (script, exists,
 budget_words, frontmatter, instruction, ...). The brief goes to stderr. Only `--fetch`
@@ -407,6 +438,17 @@ def build_parser(prog: str = "podgen run") -> argparse.ArgumentParser:
             ".md .txt .pdf .html .htm .url files, not its subfolders (see --recursive). Required: it builds "
             "the brief and a new script's sources: line. To render a finished script on its own, use "
             "podgen render --script"
+        ),
+    )
+    ap.add_argument(
+        "--context",
+        nargs="+",
+        type=Path,
+        default=[],
+        help=(
+            "background files or folders, read like --source: the writer sees them, the brief says the episode "
+            "is not about them, a scaled budget leaves them out, and the grounding gate reads them. A file may "
+            "not be both a --source and a --context"
         ),
     )
     ap.add_argument(
@@ -511,10 +553,6 @@ def main(argv: list[str] | None = None, prog: str = "podgen run") -> int:
     return run_args(args)
 
 
-def run(argv: list[str] | None = None) -> int:
-    return main(argv)
-
-
 def locked(step: str, fn, *fn_args):
     """Call fn under the machine lock. Returns (exit code, None) when the lock is refused."""
     try:
@@ -546,10 +584,22 @@ def run_args(args: argparse.Namespace) -> int:
         print(f"mode unavailable: {e}", file=sys.stderr)
         return exits.MODE
 
-    try:
-        source_files = resolve_sources(args.source, recursive=args.recursive)
-    except SourceError as e:
-        print(f"no source: {e}", file=sys.stderr)
+    resolved: dict[str, list[Path]] = {}
+    for label, given in (("source", args.source), ("context", args.context)):
+        try:
+            resolved[label] = resolve_sources(given, recursive=args.recursive) if given else []
+        except SourceError as e:
+            print(f"no {label}: {e}", file=sys.stderr)
+            return exits.NO_SOURCE
+    source_files, context_files = resolved["source"], resolved["context"]
+    both = {f.resolve() for f in source_files} & {f.resolve() for f in context_files}
+    if both:
+        first = next(f for f in source_files if f.resolve() in both)
+        print(
+            f"no source: {first} is given as both --source and --context; name it once, as a source if the "
+            "episode is about it, else as context",
+            file=sys.stderr,
+        )
         return exits.NO_SOURCE
     fetch = sources.default_fetch if args.fetch else None
     max_words = int(cfg.get("sources", {}).get("max_words", sources.DEFAULT_MAX_WORDS))
@@ -560,26 +610,38 @@ def run_args(args: argparse.Namespace) -> int:
         print(f"bad config: {e}", file=sys.stderr)
         return exits.BAD_INPUT
 
-    result: dict = {"mode": mode.spec.name, "format": fmt["name"], "sources": [str(s) for s in source_files]}
+    result: dict = {
+        "mode": mode.spec.name,
+        "format": fmt["name"],
+        "sources": [str(s) for s in source_files],
+        "context": [str(c) for c in context_files],
+    }
     script, version = latest_script(args.date, episode, scripts_dir)
     if script is None or args.new_version:
         target = scripts_dir / (f"{args.date}-{episode}.md" if version == 0 else f"{args.date}-{episode}-v{version + 1}.md")
         # Built once: a .url source is fetched at most once per run, and the instruction and
         # the writer see the same text.
         try:
-            writer_input = build_writer_input(source_files, fetch, max_words)
-            budget = episode_budget(cfg, mode, fmt, LENGTH_SCALE[args.length], len(writer_input.split()))
+            # Context goes after the sources, so a cap cuts background before the subject.
+            writer_input = build_writer_input([*source_files, *context_files], fetch, max_words)
+            counted = source_words(writer_input, context_files)
+            budget = episode_budget(cfg, mode, fmt, LENGTH_SCALE[args.length], counted)
+            frontmatter = script_frontmatter(
+                args.date, episode, mode.spec.name, source_files, budget, fmt["name"], context_files
+            )
             instruction = write_instruction(
-                args.date,
-                episode,
                 target,
                 source_files,
+                context_files,
                 cfg,
                 mode,
                 fmt,
                 LENGTH_SCALE[args.length],
                 args.focus,
                 writer_input,
+                counted,
+                budget,
+                frontmatter,
             )
         except SourceError as e:
             print(f"no source: {e}", file=sys.stderr)
@@ -597,7 +659,7 @@ def run_args(args: argparse.Namespace) -> int:
             writer=writer_name,
             budget_words=budget,
             brief=str(mode.brief),
-            frontmatter=script_frontmatter(args.date, episode, mode.spec.name, source_files, budget, fmt["name"]),
+            frontmatter=frontmatter,
             instruction=instruction,
         )
 
@@ -607,14 +669,15 @@ def run_args(args: argparse.Namespace) -> int:
             return code
 
         # The registry decides whether anything can be written here; the instruction above is
-        # what a person or an in-session agent needs either way. `manual` raises at once, which
-        # is exit 5. Any other writer produces the script, it is saved, and the run continues
-        # to the gates as though the file had been dropped in by hand.
+        # what a person or an in-session agent needs either way. `manual` raises ScriptNotWritten
+        # at once, which is exit 5. Any other writer produces the script, it is saved, and the run
+        # continues to the gates as though the file had been dropped in by hand; a writer that
+        # cannot do that is exit 19, so a caller can tell waiting from failure.
         try:
             writer = writers.load(writer_name)
         except writers.WriterUnavailable as e:
             print(f"writer unavailable: {e}", file=sys.stderr)
-            return missing(exits.SCRIPT_MISSING)
+            return missing(exits.WRITER_FAILED)
         if args.dry_run:
             print(f"pipeline: dry run, the {writer_name} writer was not run and no script was written", file=sys.stderr)
             return missing(exits.SCRIPT_MISSING)
@@ -622,7 +685,7 @@ def run_args(args: argparse.Namespace) -> int:
 
         def write_script() -> str:
             return writer.write(
-                build_brief(cfg, mode, fmt, args.focus, budget),
+                build_brief(cfg, mode, fmt, args.focus, budget, context_files),
                 writer_input,
                 budget,
                 model_id=cfg.get("writer", {}).get(f"{writer_name}_model"),
@@ -632,20 +695,22 @@ def run_args(args: argparse.Namespace) -> int:
         try:
             # Only a writer that holds a model takes the machine lock; `manual` loads nothing.
             code, text = locked("pipeline", write_script) if spec and spec.resident_gb else (0, write_script())
-        except writers.WriterUnavailable as e:
+        except writers.ScriptNotWritten as e:
             print(str(e), file=sys.stderr)
             return missing(exits.SCRIPT_MISSING)
+        except writers.WriterUnavailable as e:
+            print(f"the {writer_name} writer failed: {e}", file=sys.stderr)
+            return missing(exits.WRITER_FAILED)
         if code:
             return code
-        head = script_frontmatter(args.date, episode, mode.spec.name, source_files, budget, fmt["name"])
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(f"{head}\n{text.lstrip()}", encoding="utf-8")
+        target.write_text(f"{frontmatter}\n{text.lstrip()}", encoding="utf-8")
         try:
             parse_script(target.read_text(encoding="utf-8"))
         except ScriptError as e:
             print(f"the {writer_name} writer produced a script that does not parse: {e}", file=sys.stderr)
             print(f"it is saved at {target} so it can be read and fixed", file=sys.stderr)
-            return missing(exits.SCRIPT_MISSING)
+            return missing(exits.WRITER_FAILED)
         print(
             f"pipeline: {writer_name} wrote {target.name}"
             + (" (the brief and the sources left this machine)" if spec and spec.leaves_machine else ""),

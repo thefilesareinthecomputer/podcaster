@@ -7,7 +7,7 @@ today's default behavior, so the pipeline has no branch that only manual takes.
 
 from __future__ import annotations
 
-from podcaster.writers import Brief, WriterUnavailable
+from podcaster.writers import Brief, ScriptNotWritten
 
 
 def write(
@@ -18,4 +18,4 @@ def write(
     model_id: str | None = None,
     options: dict | None = None,
 ) -> str:
-    raise WriterUnavailable("no script yet; write it from the instruction above, then rerun")
+    raise ScriptNotWritten("no script yet; write it from the instruction above, then rerun")
