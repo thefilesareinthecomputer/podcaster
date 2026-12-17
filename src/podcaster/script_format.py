@@ -363,16 +363,3 @@ def structure_check(turns: list[Turn], questions: list[str], gate: dict) -> list
             if b in low:
                 fails.append(f"turn {i} ({t.speaker}) contains {b!r}")
     return fails
-
-
-def read_script(path: str) -> tuple[dict[str, str], list[Turn]]:
-    meta, turns, _ = read_script_full(path)
-    return meta, turns
-
-
-def read_script_full(path: str) -> tuple[dict[str, str], list[Turn], list[str]]:
-    """Frontmatter, turns and the outline questions."""
-    with open(path, encoding="utf-8") as fh:
-        text = fh.read()
-    meta, _, _ = strip_frontmatter(text)
-    return meta, parse_script(text), outline(text)

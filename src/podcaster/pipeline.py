@@ -558,10 +558,6 @@ def main(argv: list[str] | None = None, prog: str = "podgen run") -> int:
     return run_args(args)
 
 
-def run(argv: list[str] | None = None) -> int:
-    return main(argv)
-
-
 def locked(step: str, fn, *fn_args):
     """Call fn under the machine lock. Returns (exit code, None) when the lock is refused."""
     try:

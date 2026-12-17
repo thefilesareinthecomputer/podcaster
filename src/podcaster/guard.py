@@ -14,13 +14,12 @@ import sys
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from podcaster import exits, paths
+from podcaster import paths
 
 # The lock is per machine, not per checkout: two clones of this repo on one Mac must
 # contend for it, since the thing being guarded is the machine's memory, not the tree. It
 # lives in $PODGEN_HOME (paths.py), so a sandbox that cannot write home can give it a folder.
 LOCK_FILE = paths.LOCK_FILE
-EXIT_BUSY = exits.BUSY
 MLX_MEMORY_FRACTION = 0.75  # cap mlx at this share of physical memory so an overrun raises instead of swapping
 MLX_CACHE_GB = 4  # freed Metal buffers mlx may keep; measured: uncapped, a 3B TTS model held 50GB
 MODEL_NAMESPACE = "mlx-community/"  # the only Hugging Face namespace models are pulled from; AGENTS.md makes others ask-first
