@@ -8,7 +8,6 @@ and the file is listed as skipped.
 
 from __future__ import annotations
 
-import sys
 from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path
 from socket import gaierror, getaddrinfo
