@@ -1,6 +1,6 @@
 """Turn one source file into text. pipeline.py picks the files and marks and caps the result.
 
-Text (.md, .txt) is read as is. PDF pages come through pypdf with a `# page N` marker each.
+Text (.md, .txt) is read as is, and so is any file with a suffix not listed here, such as code. PDF pages come through pypdf with a `# page N` marker each.
 HTML files go through trafilatura for the main text. A .url file holds one URL per line and is
 fetched only when the caller passes a `fetch` function; by default nothing leaves the machine
 and the file is listed as skipped.
@@ -110,6 +110,9 @@ def read_one(path: Path, fetch: Fetch | None) -> tuple[str, list[str]]:
         return read_pdf(path), []
     if suffix in HTML:
         return read_html(path.read_text(errors="replace")), []
+    if suffix not in URLS:
+        # Anything else is read as text: source code, config, a plain file with no suffix.
+        return path.read_text(errors="replace").strip(), []
     urls = [ln.strip() for ln in path.read_text().splitlines() if ln.strip() and not ln.startswith("#")]
     if fetch is None:
         return "", [f"skipped {path.name}: {len(urls)} url(s); pass --fetch to allow network"]

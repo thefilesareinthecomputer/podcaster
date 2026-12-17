@@ -16,6 +16,8 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -38,29 +40,123 @@ class SourceError(ValueError):
     """A --source path that cannot be turned into source text. The message names the path."""
 
 
+GIT_TIMEOUT_S = 30  # listing even a large repo takes well under a second
+LOCKFILES = {
+    "uv.lock", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "pipfile.lock",
+    "cargo.lock", "gemfile.lock", "composer.lock", "go.sum",
+}
+GENERATED_DIRS = ("vendor", "node_modules", "dist", "build", ".venv")
+SECRET_SUFFIXES = (".pem", ".key")
+NOT_READ_SHOWN = 5
+
+
+def git_tracked(folder: Path) -> list[Path] | None:
+    """The files git tracks under `folder`, or None when it is not inside a git work tree.
+
+    Raises SourceError when git answers that it is a work tree and then fails to list it, so a
+    broken repository is said out loud instead of read as a plain folder.
+    """
+    try:
+        inside = subprocess.run(
+            ["git", "-C", str(folder), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True, text=True, timeout=GIT_TIMEOUT_S,
+        )
+        if inside.returncode != 0 or inside.stdout.strip() != "true":
+            return None
+        listed = subprocess.run(["git", "-C", str(folder), "ls-files", "-z"], capture_output=True, timeout=GIT_TIMEOUT_S)
+    except subprocess.TimeoutExpired as e:
+        raise SourceError(f"git did not answer within {GIT_TIMEOUT_S}s for {folder}; check the repository there") from e
+    if listed.returncode != 0:
+        raise SourceError(f"git could not list the files in {folder}: {listed.stderr.decode(errors='replace').strip()}")
+    return [folder / rel for rel in listed.stdout.decode(errors="replace").split("\0") if rel]
+
+
+def code_skip_reason(path: Path, rel: str) -> str | None:
+    """Why a tracked file is not read into the brief, or None to read it."""
+    name = path.name.lower()
+    if path.is_symlink():
+        return "a symlink; never followed"
+    if not path.is_file():
+        return "tracked but not on disk"
+    if name in LOCKFILES or name.endswith(".lock"):
+        return "a lockfile"
+    parts = rel.split("/")[:-1]
+    for d in GENERATED_DIRS:
+        if d in parts:
+            return f"under {d}/, vendored or generated code"
+    # The brief goes to whoever writes the script, so a committed secret must never reach it.
+    if name.startswith(".env") or name.endswith(SECRET_SUFFIXES) or "credential" in name or "secret" in name:
+        return "named like a secret; never read"
+    if path.suffix.lower() not in sources.PDF:
+        with open(path, "rb") as fh:
+            if b"\0" in fh.read(8192):
+                return "binary"
+    return None
+
+
+def read_git_folder(folder: Path, tracked: list[Path]) -> list[Path]:
+    """The tracked files to read, in path order, each skip named on stderr."""
+    found = []
+    for f in sorted(tracked, key=lambda p: p.relative_to(folder).as_posix()):
+        rel = f.relative_to(folder).as_posix()
+        reason = code_skip_reason(f, rel)
+        if reason:
+            print(f"sources: skipped {rel}: {reason}", file=sys.stderr)
+        else:
+            found.append(f)
+    if not found:
+        raise SourceError(f"{folder} is in a git repository, and every file it tracks was skipped (reasons above)")
+    return found
+
+
+def note_not_read(folder: Path, candidates: list[Path], why: str) -> None:
+    """Name the files a plain folder read leaves out, so code next to notes is not dropped silently."""
+    left = sorted(
+        (p.name for p in candidates if sources.readable_file(p) and p.suffix.lower() not in SOURCE_SUFFIXES and not p.name.startswith(".")),
+    )
+    if left:
+        shown = ", ".join(left[:NOT_READ_SHOWN]) + (f" and {len(left) - NOT_READ_SHOWN} more" if len(left) > NOT_READ_SHOWN else "")
+        print(
+            f"sources: {why}; {len(left)} file(s) not read: {shown} (a plain folder gives only {' '.join(SOURCE_SUFFIXES)} files)",
+            file=sys.stderr,
+        )
+
+
 def resolve_sources(paths: list[Path], recursive: bool = False) -> list[Path]:
     """Expand --source paths to a list of files, order preserved and duplicates dropped.
 
-    A file yields itself whatever its suffix. A folder yields its readable files sorted by
-    name: .md, .txt, .pdf, .html, .htm and .url, the set sources.py knows how to read. It is
-    not searched recursively unless `recursive` is set, so naming a folder cannot quietly
-    pull in a subtree.
+    A file yields itself whatever its suffix. A folder inside a git work tree yields the files git
+    tracks under it, of any suffix, minus lockfiles, vendored or generated code, files named like
+    secrets, binaries and symlinks, each skip named on stderr (code_skip_reason). Any other folder
+    yields its readable files sorted by name: .md, .txt, .pdf, .html, .htm and .url, the set
+    sources.py knows how to read, and names the files it leaves out. It is not searched
+    recursively unless `recursive` is set, so naming a folder cannot quietly pull in a subtree.
     """
     files: list[Path] = []
     seen: set[Path] = set()
+    git = shutil.which("git") is not None
     for path in paths:
         if path.is_file():
             found = [path]
         elif path.is_dir():
-            candidates = path.rglob("*") if recursive else path.iterdir()
-            # sources.readable_file skips symlinks: a folder is pointed at material, not
-            # curated file by file, so a link out of it is the case to refuse.
-            found = sorted(
-                (p for p in candidates if sources.readable_file(p) and p.suffix.lower() in SOURCE_SUFFIXES),
-                key=lambda p: p.name,
-            )
-            if not found:
-                raise SourceError(f"{path} holds no readable source files ({', '.join(SOURCE_SUFFIXES)})")
+            tracked = git_tracked(path) if git else None
+            if tracked is not None:
+                found = read_git_folder(path, tracked)
+            else:
+                candidates = list(path.rglob("*") if recursive else path.iterdir())
+                note_not_read(
+                    path,
+                    candidates,
+                    f"{path} is not a git repository" if git else f"git is not on PATH, so {path} is read as a plain folder",
+                )
+                # sources.readable_file skips symlinks: a folder is pointed at material, not
+                # curated file by file, so a link out of it is the case to refuse.
+                found = sorted(
+                    (p for p in candidates if sources.readable_file(p) and p.suffix.lower() in SOURCE_SUFFIXES),
+                    key=lambda p: p.name,
+                )
+                if not found:
+                    raise SourceError(f"{path} holds no readable source files ({', '.join(SOURCE_SUFFIXES)})")
         else:
             raise SourceError(f"{path} does not exist")
         for f in found:
@@ -450,7 +546,9 @@ def build_parser(prog: str = "podgen run") -> argparse.ArgumentParser:
         type=Path,
         required=True,
         help=(
-            "one or more files or folders to read: a file is read whatever its suffix; a folder gives its "
+            "one or more files or folders to read: a file is read whatever its suffix. A folder inside a git "
+            "repository gives every file git tracks under it, subfolders included, skipping lockfiles, vendored "
+            "code, files named like secrets and binaries, each named on stderr. Any other folder gives its "
             ".md .txt .pdf .html .htm .url files, not its subfolders (see --recursive). Required: it builds "
             "the brief and a new script's sources: line. To render a finished script on its own, use "
             "podgen render --script"

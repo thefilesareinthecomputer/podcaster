@@ -5,6 +5,15 @@ the release PR into `main` turns that heading into the version.
 
 ## Unreleased
 
+- `podgen write` and `podgen run` take `--question TEXT` (repeatable) and `--questions FILE`: your own
+  questions become the episode's outline, in your order. The script records them as `questions:`
+  and the structure gate (exit 12) refuses a script whose `# q:` lines are not those questions.
+- A `--source` folder inside a git repository is now read as code: every file git tracks under it,
+  subfolders included and of any suffix, skipping lockfiles, vendored or generated folders, files
+  named like secrets, binaries and symlinks, each named on stderr. A notes folder that sits inside a
+  git repository is read this way too. A folder outside git is read as before, and the files it
+  leaves out (such as code) are now named. A file of an unknown suffix named directly is read as
+  text instead of as a list of URLs.
 - The slop gate also runs a dialogue tells check (`script_tells.py`) and fails, exit 3, on what the
   writing rules ban by name and the vendored linter missed: a bare "Exactly." or "Absolutely.",
   stock lines and teasers ("here's the thing", "nobody saw it coming"), and show furniture
