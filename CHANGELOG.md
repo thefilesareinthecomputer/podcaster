@@ -8,6 +8,12 @@ the release PR into `main` turns that heading into the version.
 - `podgen write` and `podgen run` take `--question TEXT` (repeatable) and `--questions FILE`: your own
   questions become the episode's outline, in your order. The script records them as `questions:`
   and the structure gate (exit 12) refuses a script whose `# q:` lines are not those questions.
+- When the sources pass `[sources] max_words` and questions are given, the questions choose the
+  sources: each file is scored per question by how many of its words the file and its path hold,
+  the questions take turns picking their best file until the cap, and every file left out is named
+  on stderr and in `--json`'s new `cut` list (with `max_words` and `source_words`). Without
+  questions the cap cuts as before. Sources that share a file name, such as a codebase's
+  `__init__.py` files, are now marked by the shortest path that tells them apart instead of refused.
 - A `--source` folder inside a git repository is now read as code: every file git tracks under it,
   subfolders included and of any suffix, skipping lockfiles, vendored or generated folders, files
   named like secrets, binaries and symlinks, each named on stderr. A notes folder that sits inside a

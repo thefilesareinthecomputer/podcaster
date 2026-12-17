@@ -168,6 +168,71 @@ def resolve_sources(paths: list[Path], recursive: bool = False) -> list[Path]:
     return files
 
 
+RANK_WORD = re.compile(r"[a-z0-9]+")
+# Words too common to say which file a question is about.
+RANK_STOPWORDS = frozenset(
+    "a an and are as at be by can could did do does for from has have how in into is it its of on or "
+    "should that the this to up was were what when where whether which who why will with would".split()
+)
+LEFT_UNMATCHED = "matched none of the questions"
+LEFT_OVER_CAP = "over the word cap after better matches"
+
+
+def select_by_questions(files: list[Path], questions: list[str], max_words: int) -> tuple[list[Path], list[tuple[Path, str]]]:
+    """Over the cap, let the questions choose the files: (kept in path order, [(left out, why)] in path order).
+
+    Under the cap, or with no questions, every file is kept and the cap cuts as before. Otherwise
+    each file scores, per question, the number of the question's words its text and path hold
+    (then how often, then path order); the questions take turns picking their best file not yet
+    taken, skipping any that would pass the cap, and a file no question matched is left out.
+    When nothing fits at all, the single best match for the first question is kept and cut at
+    the cap with the usual marker.
+    """
+    if not questions:
+        return files, []
+    texts = {}
+    for f in files:
+        try:
+            texts[f] = sources.read_one(f, None)[0]
+        except Exception:
+            # build_writer_input reads it again and names why it was skipped; here it scores as empty.
+            texts[f] = ""
+    counts = {f: len(texts[f].split()) for f in files}
+    if sum(counts.values()) <= max_words:
+        return files, []
+    tokens = {f: RANK_WORD.findall(f"{f.as_posix()} {texts[f]}".lower()) for f in files}
+    rankings = []
+    for q in questions:
+        terms = set(RANK_WORD.findall(q.lower())) - RANK_STOPWORDS
+        scored = []
+        for i, f in enumerate(files):
+            held = terms.intersection(tokens[f])
+            if held:
+                scored.append((-len(held), -sum(tokens[f].count(t) for t in held), i, f))
+        rankings.append([f for *_, f in sorted(scored)])
+    kept: list[Path] = []
+    over: set[Path] = set()
+    used = 0
+    while any(rankings):
+        for ranking in rankings:
+            while ranking and (ranking[0] in kept or ranking[0] in over):
+                ranking.pop(0)
+            if not ranking:
+                continue
+            f = ranking.pop(0)
+            if used + counts[f] <= max_words:
+                kept.append(f)
+                used += counts[f]
+            else:
+                over.add(f)
+    if not kept:
+        best = next((r for r in rankings if r), None) or next(iter(over), None) or files[0]
+        kept = [best]
+        over.discard(best)
+    left = [(f, LEFT_OVER_CAP if f in over else LEFT_UNMATCHED) for f in files if f not in kept]
+    return [f for f in files if f in kept], left
+
+
 def marker_labels(source_files: list[Path]) -> list[str]:
     """The name each source's marker carries: its basename, or where two sources share one, the
     shortest trailing path that tells them apart (`engines/__init__.py`, `writers/__init__.py`).
@@ -775,6 +840,10 @@ def run_args(args: argparse.Namespace) -> int:
         return exits.NO_SOURCE
     fetch = sources.default_fetch if args.fetch else None
     max_words = int(cfg.get("sources", {}).get("max_words", sources.DEFAULT_MAX_WORDS))
+    # Over the cap, the user's questions choose which sources the writer sees; each one left out is named.
+    source_files, left_out = select_by_questions(source_files, args.outline, max_words)
+    for f, why in left_out:
+        print(f"sources: left out {f.name}: {why}", file=sys.stderr)
 
     try:
         fmt = episode_format(cfg, args.format)
@@ -788,6 +857,8 @@ def run_args(args: argparse.Namespace) -> int:
         "sources": [str(s) for s in source_files],
         "context": [str(c) for c in context_files],
         "questions": args.outline,
+        "cut": [{"source": str(f), "reason": why} for f, why in left_out],
+        "max_words": max_words,
     }
     script, version = latest_script(args.date, episode, scripts_dir)
     if script is None or args.new_version:
@@ -832,6 +903,7 @@ def run_args(args: argparse.Namespace) -> int:
             exists=False,
             writer=writer_name,
             budget_words=budget,
+            source_words=counted,
             brief=str(mode.brief),
             frontmatter=frontmatter,
             instruction=instruction,
