@@ -13,6 +13,7 @@ import argparse
 import contextlib
 import json
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -995,7 +996,8 @@ def render_args(args: argparse.Namespace) -> int:
     if mp3_failed:
         print(
             f"mp3 failed: {mp3_failed}; the wav is kept at {final_wav}. Encode it with: "
-            f"ffmpeg -i {final_wav} -b:a {rcfg['mp3_bitrate']} {final_wav.with_suffix('.mp3')}",
+            f"ffmpeg -i {shlex.quote(str(final_wav))} -b:a {rcfg['mp3_bitrate']} "
+            f"{shlex.quote(str(final_wav.with_suffix('.mp3')))}",
             file=sys.stderr,
         )
         return exits.MP3_FAILED
