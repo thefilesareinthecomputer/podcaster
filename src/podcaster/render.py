@@ -804,8 +804,6 @@ def render_args(args: argparse.Namespace) -> int:
     if isinstance(cfg, int):
         return cfg
 
-    # Each distinct engine is loaded once, and every one of them clears the registry's machine
-    # size check before any model is imported.
     host_engine_names = host_engines(cfg, args.engine)
     unknown = sorted(set(host_engine_names.values()) - set(engines.ENGINES))
     if unknown:
@@ -814,14 +812,6 @@ def render_args(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return exits.BAD_INPUT
-    loaded: dict[str, object] = {}
-    try:
-        for name in dict.fromkeys(host_engine_names.values()):
-            loaded[name] = engines.load(name)
-    except engines.EngineUnavailable as e:
-        print(f"engine unavailable: {e}", file=sys.stderr)
-        return exits.ENGINE_UNAVAILABLE
-    engine_slug = "+".join(dict.fromkeys(host_engine_names.values()))
 
     allow = {
         "structure": args.allow_structure_fail,
@@ -834,6 +824,17 @@ def render_args(args: argparse.Namespace) -> int:
         return gated
     if gated.code:
         return gated.code
+
+    # The gates ran first, so a broken script on the wrong machine reports everything wrong
+    # with the script. Each distinct engine is loaded once, after its machine-size check.
+    loaded: dict[str, object] = {}
+    try:
+        for name in dict.fromkeys(host_engine_names.values()):
+            loaded[name] = engines.load(name)
+    except engines.EngineUnavailable as e:
+        print(f"engine unavailable: {e}", file=sys.stderr)
+        return exits.ENGINE_UNAVAILABLE
+    engine_slug = "+".join(dict.fromkeys(host_engine_names.values()))
     script_bytes, text, meta, turns = gated.script_bytes, gated.text, gated.meta, gated.turns
     mode_name, sources = gated.mode_name, gated.sources
 
