@@ -3,7 +3,7 @@
 What each release changes, newest first. Work merged into `develop` goes under Unreleased;
 the release PR into `main` turns that heading into the version.
 
-## Unreleased
+## v0.6.1 - 2026-12-17
 
 - `podgen write` and `podgen run` take `--question TEXT` (repeatable) and `--questions FILE`: your own
   questions become the episode's outline, in your order. Each question is one line of plain text. The script records them as `questions:`
