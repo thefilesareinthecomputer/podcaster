@@ -31,6 +31,14 @@ hosts = 2
 minutes = 20
 structure = ["opening stances", "the evidence, host by host", "concessions", "closing, spine paid off"]
 
+# How the word budget divides between the outline's questions. A question's `# q` line may
+# carry a size, `# q(short): ...` or `# q(long): ...`; a plain `# q: ...` is medium. A budget of
+# 600 words over one question of each size gives them 100, 200 and 300.
+[outline]
+short = 1
+medium = 2
+long = 3
+
 [sources]
 max_words = 20000                 # the writer's material is cut here with a visible marker; .md .txt .pdf .html and .url files
 

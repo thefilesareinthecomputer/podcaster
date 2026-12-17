@@ -27,6 +27,8 @@ Settings live in `[gate]` in `config.toml`.
 - No turn may run over 120 words (`max_turn_words`).
 - `# q:` outline lines are required only when `require_outline = true`.
   The shipped config sets it to `false`.
+- An outline line may carry a size: `# q(short):`, `# q(medium):` or `# q(long):`.
+  Any other size fails, because a size with no weight cannot take a share of the budget.
 
 Failures print with turn numbers.
 

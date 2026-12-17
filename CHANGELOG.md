@@ -5,6 +5,11 @@ the release PR into `main` turns that heading into the version.
 
 ## Unreleased
 
+- An outline question can carry a size: `# q(short): ...` or `# q(long): ...`, with a plain
+  `# q: ...` as medium. The brief tells the writer how the word budget divides between them, by
+  the weights in a show's new `[outline]` table (1, 2 and 3 unless set). A size other than those
+  three fails the structure gate.
+
 ## v0.5.0 - 2026-12-12
 
 - `develop` is now the default branch; `main` takes changes only by a release PR from it.

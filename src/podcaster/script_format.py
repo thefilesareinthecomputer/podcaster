@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -79,7 +80,13 @@ def word_count(turns: list[Turn]) -> int:
     return sum(len(t.text.split()) for t in turns)
 
 
-OUTLINE = re.compile(r"^#\s*q:\s*(.+)$")
+# An outline line: `# q: the question`, or sized, `# q(long): the question`. The size group
+# takes whatever sits in the parentheses, so a size nobody defined is still read as an outline
+# line and reported by outline_errors, rather than passing as an ordinary comment.
+OUTLINE = re.compile(r"^#\s*q(?:\((?P<size>[^)]*)\))?:\s*(?P<question>.+)$")
+SIZES = ("short", "medium", "long")
+DEFAULT_SIZE = "medium"
+DEFAULT_WEIGHTS: Mapping[str, float] = {"short": 1, "medium": 2, "long": 3}
 
 
 WORD = re.compile(r"[a-z0-9']+")
@@ -166,7 +173,104 @@ def gap_plan(turns: list[Turn], starts: set[int], gaps: dict) -> list[int]:
 def outline(text: str) -> list[str]:
     """The `# q:` comment lines, in order: the sub-questions the episode answers."""
     _, body, _ = strip_frontmatter(text)
-    return [m.group(1).strip() for m in (OUTLINE.match(ln.strip()) for ln in body.splitlines()) if m]
+    return [m.group("question").strip() for m in (OUTLINE.match(ln.strip()) for ln in body.splitlines()) if m]
+
+
+@dataclass(frozen=True)
+class Question:
+    """One planned outline question and the size its line carried."""
+
+    text: str
+    size: str = DEFAULT_SIZE
+
+
+def _size(m: re.Match) -> str:
+    """The size an outline line carries, lowercased; a plain `# q:` is the default size."""
+    raw = m.group("size")
+    return DEFAULT_SIZE if raw is None else raw.strip().lower()
+
+
+def question_key(question: str) -> str:
+    """How two outline lines are recognized as the same question: case and spacing ignored."""
+    return " ".join(question.lower().split())
+
+
+def planned_outline(text: str) -> list[Question]:
+    """The episode's plan: each distinct `# q` question in the order it first appears.
+
+    A script states its outline after the spine and repeats each line above the turn that opens
+    its section, so the same question appears twice. The first appearance is the plan, and its
+    size stands. A line whose size is not one of SIZES is left out here and reported by
+    outline_errors, so no caller divides a budget by a size that has no weight.
+    """
+    _, body, _ = strip_frontmatter(text)
+    seen: set[str] = set()
+    plan: list[Question] = []
+    for raw in body.splitlines():
+        m = OUTLINE.match(raw.strip())
+        if not m:
+            continue
+        question = m.group("question").strip()
+        key = question_key(question)
+        if key in seen:
+            continue
+        seen.add(key)
+        if _size(m) in SIZES:
+            plan.append(Question(question, _size(m)))
+    return plan
+
+
+def outline_errors(text: str) -> list[str]:
+    """One line per `# q(...)` whose size is not short, medium or long. Empty means none."""
+    _, body, offset = strip_frontmatter(text)
+    errors: list[str] = []
+    for i, raw in enumerate(body.splitlines(), start=offset + 1):
+        m = OUTLINE.match(raw.strip())
+        if m and _size(m) not in SIZES:
+            errors.append(
+                f"line {i}: unknown outline size {m.group('size').strip()!r}; "
+                "write `# q(short):`, `# q(medium):` or `# q(long):`, or a plain `# q:` for medium"
+            )
+    return errors
+
+
+def outline_weights(cfg: dict) -> dict[str, float]:
+    """The `[outline]` table merged over the defaults: how much budget each size is worth.
+
+    Raises ValueError naming the key for a weight that is not a positive number, or a key that
+    is not a size, since either would divide the budget wrongly without saying so.
+    """
+    table = cfg.get("outline") or {}
+    for key in table:
+        if key not in SIZES:
+            raise ValueError(f"[outline] {key} is not a size; the keys are {', '.join(SIZES)}")
+    weights = dict(DEFAULT_WEIGHTS)
+    for key, value in table.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+            raise ValueError(f"[outline] {key} must be a positive number, got {value!r}")
+        weights[key] = value
+    return weights
+
+
+def section_budgets(sizes: list[str], total_words: int, weights: Mapping[str, float] | None = None) -> list[int]:
+    """Divide `total_words` between questions of the given sizes, in proportion to their weights.
+
+    Whole words that add up to exactly `total_words`: each share is rounded down and the words
+    left over go to the questions with the largest remainders, earliest first on a tie.
+    """
+    weights = DEFAULT_WEIGHTS if weights is None else weights
+    for size in sizes:
+        if size not in weights:
+            raise ValueError(f"unknown outline size {size!r}; the sizes are {', '.join(SIZES)}")
+    if not sizes:
+        return []
+    total_weight = sum(weights[s] for s in sizes)
+    exact = [total_words * weights[s] / total_weight for s in sizes]
+    budgets = [int(x) for x in exact]
+    by_remainder = sorted(range(len(sizes)), key=lambda i: (budgets[i] - exact[i], i))
+    for i in by_remainder[: total_words - sum(budgets)]:
+        budgets[i] += 1
+    return budgets
 
 
 def structure_check(turns: list[Turn], questions: list[str], gate: dict) -> list[str]:

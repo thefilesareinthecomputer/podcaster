@@ -137,20 +137,21 @@ class CheckCommand(unittest.TestCase):
             return support.run_main(render.check_main, ["--script", str(script), "--show", str(scripts.parent)])
 
     def test_a_sized_outline_passes_every_gate(self):
-        head = ["# q(long): which instrument was wrong?", "# q(short): what does the town do now?"]
+        head = ["# q(long): which instrument was wrong", "# q(short): what the town does now"]
         code, out, err = self.check(support.fixture_script(head))
         self.assertEqual(code, exits.OK, err)
         self.assertIn("structure passed", out)
 
     def test_an_unknown_size_fails_the_structure_gate(self):
-        code, out, err = self.check(support.fixture_script(["# q(huge): which instrument was wrong?"]))
+        code, out, err = self.check(support.fixture_script(["# q(huge): which instrument was wrong"]))
         self.assertEqual(code, exits.STRUCTURE, err)
         self.assertIn("structure failed", out)
         self.assertIn("unknown outline size 'huge'", err)
-        self.assertIn("short, medium or long", err)
+        for size in ("short", "medium", "long"):
+            self.assertIn(f"# q({size}):", err)
 
     def test_a_bad_weight_in_the_shows_config_is_a_config_error(self):
-        code, _, err = self.check(support.fixture_script(["# q: which instrument was wrong?"]), ("long = 3", "long = 0"))
+        code, _, err = self.check(support.fixture_script(["# q: which instrument was wrong"]), ("long = 3", "long = 0"))
         self.assertEqual(code, exits.BAD_INPUT, err)
         self.assertIn("[outline] long", err)
 

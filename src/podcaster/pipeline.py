@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 from podcaster import engines, exits, guard, modes, paths, render, sources, writers
-from podcaster.script_format import ScriptError, parse_script, strip_frontmatter
+from podcaster.script_format import ScriptError, outline_weights, parse_script, strip_frontmatter
 
 SOURCE_SUFFIXES = sources.EXTENSIONS  # .md .txt .pdf .html .htm .url
 
@@ -208,6 +208,7 @@ def episode_brief(cfg: dict, fmt: dict, focus: str, words: int) -> str:
         format=fmt["name"],
         focus=focus.strip(),
         hosts_voices=voices,
+        outline_weights=outline_weights(cfg),
     )
     return writers.brief(wcfg, words)
 

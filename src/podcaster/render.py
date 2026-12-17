@@ -28,6 +28,8 @@ from podcaster.script_format import (
     gap_plan,
     metrics,
     outline,
+    outline_errors,
+    outline_weights,
     parse_script,
     section_starts,
     sources_from_meta,
@@ -147,6 +149,12 @@ def load_config(path: Path) -> dict:
                 f"render.{key} = {model_id!r}: only {guard.MODEL_NAMESPACE}* models are pulled; "
                 "changing that is an ask-first decision in AGENTS.md"
             )
+    try:
+        # Merged over the defaults here, once, so a bad weight is a config error for every
+        # command and no later step has to find it.
+        cfg["outline"] = outline_weights(cfg)
+    except ValueError as e:
+        raise ConfigError(f"{path}: {e}") from e
     cfg["voices"] = load_voice_pool(root / "voices" / "voices.toml")
     for name, host in cfg.get("hosts", {}).items():
         if "voice" in host:
@@ -637,6 +645,8 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
     fmt_name = meta.get("format") or cfg.get("episode", {}).get("format")
     hosts_n = int(formats.get(fmt_name, {}).get("hosts", 2)) if formats else 2
     structural = structure_check(turns, questions, dict(cfg.get("gate", {}), hosts=hosts_n))
+    # A size nobody defined has no weight, so the plan it belongs to cannot be divided.
+    structural += outline_errors(text)
     for line in structural:
         print(f"structure gate: {line}", file=sys.stderr)
     failed["structure"] = [f"structure gate: {line}" for line in structural]

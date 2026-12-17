@@ -125,12 +125,17 @@ sources: ~/notes/project/report.md
 words: 185
 ---
 # spine: the one question the whole episode answers
+# q(long): the sub-question that gets the most room
+# q: a sub-question of ordinary size
 [S1] First host's line.
 [S2] Second host's line.
 ```
 
 - `podgen write` prints the frontmatter block. Copy it as given.
 - `# spine:` names the question the episode answers. The rubric gate requires it.
+- `# q:` lines are the outline, one sub-question each. They are optional unless your show sets `require_outline = true`.
+  A line may carry a size, `# q(short):` or `# q(long):`, and a plain `# q:` is medium.
+  The word budget divides between the questions by the weights in `[outline]` in your `config.toml` (1, 2 and 3 unless you change them).
 - Every other line is one turn: the speaker tag, a space, then the line.
 - [`src/podcaster/fixtures/short.md`](src/podcaster/fixtures/short.md) is a complete example, and your show's `prompts/rules.md` has the full writing rules.
 
