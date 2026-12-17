@@ -17,6 +17,9 @@ the release PR into `main` turns that heading into the version.
 - New exit code 19: a model writer could not load, failed, or wrote a script that does not parse.
   Exit 5 now means only that no script exists yet (the manual writer's wait), so a caller can tell
   waiting from failure.
+- Every episode is loudness-normalized to `[render] loudness_lufs` (-16 LUFS by default) with
+  ffmpeg's `loudnorm` before the mp3 is made. The render log's `loudness` records the target and
+  whether it ran; without ffmpeg it is skipped with the reason.
 - An outline question can carry a size: `# q(short): ...` or `# q(long): ...`, with a plain
   `# q: ...` as medium. The brief tells the writer how the word budget divides between them, by
   the weights in a show's new `[outline]` table (1, 2 and 3 unless set). A size other than those

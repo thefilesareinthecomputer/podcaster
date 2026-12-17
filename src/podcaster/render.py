@@ -13,6 +13,7 @@ import argparse
 import contextlib
 import json
 import re
+import os
 import shlex
 import shutil
 import subprocess
@@ -151,6 +152,12 @@ def load_config(path: Path) -> dict:
                 f"render.{key} = {model_id!r}: only {guard.MODEL_NAMESPACE}* models are pulled; "
                 "changing that is an ask-first decision in AGENTS.md"
             )
+    render_cfg = cfg.setdefault("render", {})
+    lufs = render_cfg.setdefault("loudness_lufs", DEFAULT_LOUDNESS_LUFS)
+    # Integrated loudness in LUFS: podcasts sit near -16, broadcast near -23. Outside -70 to -5
+    # the value is a typo, not a choice, and ffmpeg's loudnorm refuses most of that range anyway.
+    if isinstance(lufs, bool) or not isinstance(lufs, (int, float)) or not -70 <= lufs <= -5:
+        raise ConfigError(f"{path}: [render] loudness_lufs must be a number from -70 to -5 (podcasts use -16), got {lufs!r}")
     try:
         # Merged over the defaults here, once, so a bad weight is a config error for every
         # command and no later step has to find it.
@@ -447,6 +454,37 @@ def slop_gate(script: Path, words: int, checker: Path = SLOP_CHECK) -> tuple[boo
         lines.append(f"  {f.get('line')}:{f.get('col')} [{f.get('category')}] {f.get('matched')!r} {f.get('message')}")
     ok = not hard and len(cadence) <= cadence_limit
     return ok, "\n".join(lines)
+
+
+DEFAULT_LOUDNESS_LUFS = -16
+
+
+def normalize_loudness(wav: Path, target_lufs: float) -> str | None:
+    """Normalize `wav` in place to `target_lufs` with ffmpeg's loudnorm, at its own sample rate.
+
+    Returns None once normalized, or why it was skipped; a skip leaves the wav at its rendered
+    level, which is still a complete episode.
+    """
+    if shutil.which("ffmpeg") is None:
+        return "skipped: ffmpeg is not on PATH; brew install ffmpeg"
+    with wave.open(str(wav), "rb") as wf:
+        rate = wf.getframerate()
+    out = wav.with_name(f"{wav.stem}.loudnorm.wav")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav),
+             "-af", f"loudnorm=I={target_lufs:g}:TP=-1.5:LRA=11", "-ar", str(rate), str(out)],
+            check=True,
+            timeout=600,
+        )
+    except subprocess.CalledProcessError as e:
+        out.unlink(missing_ok=True)
+        return f"skipped: ffmpeg loudnorm exited {e.returncode}; the wav is left at its rendered level"
+    except subprocess.TimeoutExpired:
+        out.unlink(missing_ok=True)
+        return "skipped: ffmpeg loudnorm ran past its time limit; the wav is left at its rendered level"
+    os.replace(out, wav)
+    return None
 
 
 def to_mp3(wav: Path, mp3: Path, bitrate: str) -> Path | None:
@@ -932,6 +970,10 @@ def render_args(args: argparse.Namespace) -> int:
     gaps_cfg = rcfg.get("gaps") or {"default_ms": rcfg.get("gap_ms", 350)}
     plan = gap_plan(turns, section_starts(text), gaps_cfg)
     audio_s = stitch(turn_wavs, final_wav, plan)
+    target_lufs = float(rcfg["loudness_lufs"])
+    loudness_note = normalize_loudness(final_wav, target_lufs)
+    if loudness_note:
+        print(f"loudness: {loudness_note}", file=sys.stderr)
     mp3_failed = None
     try:
         mp3 = to_mp3(final_wav, final_wav.with_suffix(".mp3"), rcfg["mp3_bitrate"])
@@ -983,6 +1025,7 @@ def render_args(args: argparse.Namespace) -> int:
         "words": word_count(turns),
         "metrics": m,
         "gaps_ms": plan,
+        "loudness": {"target_lufs": target_lufs, "result": loudness_note or "normalized"},
         "audio_seconds": round(audio_s, 1),
         "render_seconds": round(render_s, 1),
         "rtf": round(render_s / audio_s, 3) if audio_s else None,
