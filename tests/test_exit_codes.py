@@ -7,8 +7,8 @@ import subprocess
 import unittest
 from unittest import mock
 
-import support  # noqa: F401  (points the run at a temporary show)
-from podcaster import engines, exits, render
+import support
+from podcaster import engines, exits, pipeline, render, writers
 from test_render_gates import FIXTURE, RenderCase, WritingEngine
 
 
@@ -44,6 +44,62 @@ class Mp3Failure(RenderCase):
     def test_the_code_is_in_the_render_and_run_tables(self):
         for command in ("render", "run"):
             self.assertIn(exits.MP3_FAILED, exits.BY_COMMAND[command])
+
+
+class FakeWriter:
+    """Stands in for a loaded model writer: it raises, or returns the text it was given."""
+
+    def __init__(self, result):
+        self.result = result
+
+    def write(self, *args, **kwargs):
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+class WriterFailure(unittest.TestCase):
+    """`podgen write` with a model writer that cannot write, against a fresh show."""
+
+    def write(self, writer, load=None):
+        with support.show_at() as scripts:
+            source = scripts.parent / "in" / "notes.md"
+            source.write_text("The Harrow Ridge station logged 12 storms in 1974.\n", encoding="utf-8")
+            if load:
+                patch = mock.patch.object(writers, "load", side_effect=load)
+            elif writer:
+                patch = mock.patch.object(writers, "load", return_value=writer)
+            else:
+                patch = contextlib.nullcontext()  # the real manual writer
+            argv = ["--source", str(source), "--date", "2026-01-01", "--episode", "A", "--show", str(scripts.parent)]
+            with patch:
+                return support.run_main(
+                    lambda a: pipeline.main(a, prog="podgen write"), argv + (["--writer", "mlx_lm"] if writer or load else [])
+                )
+
+    def test_the_manual_writer_with_no_script_still_exits_5(self):
+        code, _, err = self.write(None)
+        self.assertEqual(code, exits.SCRIPT_MISSING, err)
+        self.assertIn("no script yet", err)
+
+    def test_a_writer_that_cannot_load_exits_with_its_own_code(self):
+        code, _, err = self.write(None, load=writers.WriterUnavailable("mlx_lm needs a 24GB Mac"))
+        self.assertEqual(code, exits.WRITER_FAILED, err)
+        self.assertIn("writer unavailable: mlx_lm needs a 24GB Mac", err)
+
+    def test_a_writer_that_raises_exits_with_its_own_code(self):
+        code, _, err = self.write(FakeWriter(writers.WriterUnavailable("the model stopped mid-turn")))
+        self.assertEqual(code, exits.WRITER_FAILED, err)
+        self.assertIn("the model stopped mid-turn", err)
+
+    def test_a_writer_whose_script_does_not_parse_exits_with_its_own_code(self):
+        code, _, err = self.write(FakeWriter("this is not a script\n"))
+        self.assertEqual(code, exits.WRITER_FAILED, err)
+        self.assertIn("the mlx_lm writer produced a script that does not parse", err)
+
+    def test_the_code_is_in_the_write_and_run_tables(self):
+        for command in ("write", "run"):
+            self.assertIn(exits.WRITER_FAILED, exits.BY_COMMAND[command])
 
 
 if __name__ == "__main__":
