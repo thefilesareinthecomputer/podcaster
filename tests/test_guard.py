@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from podcaster import engines, guard, writers
+from podcaster import engines, exits, guard, writers
 
 VM_STAT = """Mach Virtual Memory Statistics: (page size of 16384 bytes)
 Pages free:                                  1000000.
@@ -40,7 +40,7 @@ class Lock(unittest.TestCase):
 
     def test_busy_does_not_collide_with_another_gate(self):
         # Every exit code render.py can return has one meaning. 6 is the rubric gate.
-        self.assertEqual(guard.EXIT_BUSY, 11)
+        self.assertEqual(exits.BUSY, 11)
 
     def test_render_exits_busy_while_another_process_holds_the_lock(self):
         with tempfile.TemporaryDirectory() as d:
@@ -53,7 +53,7 @@ class Lock(unittest.TestCase):
                     "sys.exit(render.main(['--script', '/nonexistent.md']))"
                 ) % str(lock)
                 proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
-        self.assertEqual(proc.returncode, guard.EXIT_BUSY, proc.stderr)
+        self.assertEqual(proc.returncode, exits.BUSY, proc.stderr)
         self.assertIn("already in progress", proc.stderr)
 
 

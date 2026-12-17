@@ -5,6 +5,45 @@ the release PR into `main` turns that heading into the version.
 
 ## Unreleased
 
+- The render log and `podgen check --json` list the `context` files the script's frontmatter
+  names; `check --json` also lists the `sources`.
+- `[render] mp3_bitrate` must be a rate like `"96k"`; anything else is a config error (exit 1)
+  before a render starts.
+- A mode that skips the grounding gate no longer checks whether a listed path outside the show and
+  home exists; it names such a path as outside instead of found or not found.
+- `podgen render` runs the script gates before loading an engine, so on a Mac too small for the
+  engine a broken script reports its gate failures instead of only the memory refusal.
+- New exit code 18: the mp3 encode failed after the render. The wav is kept, the render log is
+  written with it as the deliverable, and the ffmpeg command to encode it is printed. It used to
+  exit 16, an unexpected fault.
+- New exit code 19: a model writer could not load, failed, or wrote a script that does not parse.
+  Exit 5 now means only that no script exists yet (the manual writer's wait), so a caller can tell
+  waiting from failure.
+- Every episode is loudness-normalized to `[render] loudness_lufs` (-16 LUFS by default) with
+  ffmpeg's `loudnorm` before the mp3 is made. The render log's `loudness` records the target and
+  whether it ran; without ffmpeg it is skipped with the reason.
+- An outline question can carry a size: `# q(short): ...` or `# q(long): ...`, with a plain
+  `# q: ...` as medium. The brief tells the writer how the word budget divides between them, by
+  the weights in a show's new `[outline]` table (1, 2 and 3 unless set). A size other than those
+  three fails the structure gate.
+- `podgen check` and the render log measure the script against that plan: per question, the
+  words and turns spoken under its inline `# q` mark, its share of the script, its planned share
+  and whether it was marked. `check --json` gains a `metrics` object (the render log's measures,
+  now with `sections`), and plain `check` prints a `sections:` line to stderr. Logged, not gated.
+- `metrics` gains `longest_statement_run`, the longest run of turns with no question, and, where
+  the mode's grounding gate reads the sources (digest today), `coverage`: per source its
+  checkable facts, how many the script speaks, and the share. Elsewhere `coverage` is null and
+  `coverage_reason` says why. Logged, not gated.
+- `podgen write` and `podgen run` take `--context PATH...` for background material. It is read
+  and marked like a source after the sources, the brief names it as background the episode is
+  not about, a scaled budget counts only the sources, the script records it as `context:`, and
+  the grounding gate reads it beside the sources (under the same confinement). A file given as
+  both a source and context is refused with exit 4.
+- Release steps (README, Development): after a release `develop` moves to the next patch's dev
+  version (`uv version --bump patch --bump dev`); the release's size is chosen in its release PR.
+- `docs/research/` added: a study of how six reference projects build a podcast script, with
+  what podcaster adopts, defers and declines.
+
 ## v0.5.0 - 2026-12-12
 
 - `develop` is now the default branch; `main` takes changes only by a release PR from it.

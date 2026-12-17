@@ -226,6 +226,7 @@ class RenderStdout(ShowCase):
             mock.patch.object(render, "slop_gate", return_value=(True, "skipped")),
             mock.patch.object(render, "free_memory_bytes", return_value=512 * render.GIB),
             mock.patch.object(render, "to_mp3", return_value=None),
+            mock.patch.object(render, "normalize_loudness", return_value=None),
         ):
             code, out, err = run_cli(
                 ["render", "--show", str(self.show), "--fixture", "--engine", "kokoro", "--out", str(self.root / "chatty")]

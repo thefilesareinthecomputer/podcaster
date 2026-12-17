@@ -90,6 +90,7 @@ class PerHostEngine(unittest.TestCase):
             mock.patch.object(engines, "load", side_effect=self._load),
             mock.patch.object(render, "slop_gate", return_value=(True, "skipped")),
             mock.patch.object(render, "to_mp3", return_value=None),
+            mock.patch.object(render, "normalize_loudness", return_value=None),
             mock.patch.object(render, "FIRST_RENDER_DIR", self.markers),
         ):
             return render.main(
