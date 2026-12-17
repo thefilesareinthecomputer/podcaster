@@ -1,14 +1,17 @@
 """What the reports say about the gates: the context files they read, the paths they refuse to
 probe, and the order of refusals when a script and a machine are both wrong."""
 
+import contextlib
+import io
 import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import support
-from podcaster import render
-from test_render_gates import FIXTURE, RenderCase
+from podcaster import engines, exits, render
+from test_render_gates import FIXTURE, NO_SPINE, RenderCase
 
 STATION = "The Harrow Ridge station logged 12 storms in 1974.\n"
 HISTORY = "The Ardmoor dam was finished in 1932.\n"
@@ -109,6 +112,34 @@ class ContextInTheRenderLog(RenderCase):
     def test_the_log_context_is_empty_without_a_context_line(self):
         self._run(FIXTURE)
         self.assertEqual(self._log()["context"], [])
+
+
+class RefusalOrder(RenderCase):
+    """On a machine too small for the engine, the script's gate failures are reported first."""
+
+    def render_on_a_small_mac(self, script):
+        refusal = engines.EngineUnavailable("kokoro needs a machine with more memory than this one has")
+        err = io.StringIO()
+        with (
+            mock.patch.object(engines, "load", side_effect=refusal) as load,
+            mock.patch.object(render, "slop_gate", return_value=(True, "skipped")),
+            contextlib.redirect_stderr(err),
+        ):
+            code = render.main(["--script", str(script), "--engine", self.ENGINE, "--out", str(self.out)])
+        return code, err.getvalue(), load
+
+    def test_a_script_failing_a_gate_reports_the_gate_and_loads_no_engine(self):
+        code, err, load = self.render_on_a_small_mac(self._script("no-spine.md", NO_SPINE))
+        self.assertEqual(code, exits.RUBRIC, err)
+        self.assertIn("rubric gate failed", err)
+        self.assertNotIn("engine unavailable", err)
+        load.assert_not_called()
+
+    def test_a_clean_script_still_exits_13_naming_the_engine(self):
+        code, err, load = self.render_on_a_small_mac(FIXTURE)
+        self.assertEqual(code, exits.ENGINE_UNAVAILABLE, err)
+        self.assertIn("engine unavailable: kokoro needs a machine", err)
+        load.assert_called_once_with("kokoro")
 
 
 if __name__ == "__main__":
