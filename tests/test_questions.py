@@ -47,6 +47,8 @@ class Questions(unittest.TestCase):
         self.assertIn(f"  1. {QUESTIONS[0]}", brief)
         self.assertIn(f"  2. {QUESTIONS[1]}", brief)
         self.assertNotIn("three to five `# q:` lines", brief)
+        # The questions are the sections; the format keeps only its opening and its ending.
+        self.assertIn("Your questions are the sections, so the Structure list above sets only how the episode opens and ends.", brief)
 
     def test_repeated_question_flags_become_the_outline(self):
         self.assertOutline(*self.write(["--question", QUESTIONS[0], "--question", QUESTIONS[1]]))
@@ -61,6 +63,7 @@ class Questions(unittest.TestCase):
         self.assertEqual(result["questions"], [])
         self.assertNotIn("questions:", result["frontmatter"])
         self.assertIn("three to five `# q:` lines", result["instruction"])
+        self.assertNotIn("Your questions are the sections", result["instruction"])
 
     def test_bad_question_input_is_a_usage_error_naming_the_problem(self):
         cases = {

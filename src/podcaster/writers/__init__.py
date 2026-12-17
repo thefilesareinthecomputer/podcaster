@@ -131,6 +131,8 @@ def brief(cfg: dict, word_budget: int) -> str:
             "heading), and add, drop or reword none:"
         )
         lines += [f"  {i}. {q}" for i, q in enumerate(cfg["questions"], start=1)]
+        if structure:
+            lines.append("Your questions are the sections, so the Structure list above sets only how the episode opens and ends.")
     else:
         lines.append("After the `# spine:` line, write three to five `# q:` lines, one sub-question each, in the order the episode answers them.")
     weights = cfg.get("outline_weights") or DEFAULT_WEIGHTS
