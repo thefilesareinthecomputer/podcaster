@@ -2,7 +2,9 @@
 probe, and the order of refusals when a script and a machine are both wrong."""
 
 import json
+import tempfile
 import unittest
+from pathlib import Path
 
 import support
 from podcaster import render
@@ -60,6 +62,37 @@ class ContextInTheReports(ShowCase):
     def test_check_json_context_is_empty_when_the_script_names_none(self):
         _, out, _ = self.check(self.script("none"), "--json")
         self.assertEqual(json.loads(out)["context"], [])
+
+
+class ConfinedExistenceCheck(ShowCase):
+    """A mode that skips grounding says the same thing about an outside path whether or not it exists."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls._outside = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._outside.cleanup)
+        outside = Path(cls._outside.name).resolve()
+        cls.real = outside / "real.md"
+        cls.real.write_text("present\n", encoding="utf-8")
+        cls.gone = outside / "gone.md"
+        cls.inside_gone = (cls.root / "in" / "gone.md").resolve()
+
+    def stderr_for(self, context, mode="briefing"):
+        _, _, err = self.check(self.script(f"probe-{mode}", mode=mode, context=context))
+        return err
+
+    def test_an_outside_path_is_named_as_outside_whether_or_not_it_exists(self):
+        for path in (self.real, self.gone):
+            err = self.stderr_for(path)
+            self.assertIn(f"sources: {path} is outside the show and home; not opened or checked (mode briefing)", err)
+            self.assertNotIn(f"{path} not found", err)
+
+    def test_a_missing_path_inside_the_show_is_still_reported_missing(self):
+        self.assertIn(f"sources: {self.inside_gone} not found (not needed for mode briefing)", self.stderr_for(self.inside_gone))
+
+    def test_a_grounded_mode_refuses_an_outside_path_as_before(self):
+        self.assertIn(f"grounding gate: mode digest will not open {self.gone}", self.stderr_for(self.gone, mode="digest"))
 
 
 class ContextInTheRenderLog(RenderCase):
