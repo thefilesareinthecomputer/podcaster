@@ -53,6 +53,13 @@ min_turn_share = 0.3              # each host holds at least this share of turns
 max_turn_words = 120              # longer turns break pacing and TTS chunking
 banned_artifacts = ["as an AI", "language model"]
 
+[rubric]
+# The rubric's address axis flags a sentence that speaks to the listener as "you" and about them
+# in the third person at once. Which third-person words mean the listener is this show's choice:
+# list them, e.g. ["they", "them", "their"] or ["she", "her", "hers"]. Leave out any pronoun your
+# scripts also use for sources or other people. Empty: the axis checks nothing and says so.
+listener_pronouns = []
+
 # A host names a voice from voices/voices.toml; any per-engine key set here overrides the pool entry.
 # Per-engine keys: kokoro_voice, apple_voice, higgs_ref_audio (5 to 15s clean mono clip) and higgs_ref_text (its transcript).
 # A host may also set engine = "higgs" to render on a different engine from the other host; the

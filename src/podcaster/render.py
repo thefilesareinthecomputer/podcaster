@@ -163,6 +163,15 @@ def load_config(path: Path) -> dict:
     bitrate = render_cfg.get("mp3_bitrate", "96k")
     if not isinstance(bitrate, str) or not re.fullmatch(r"\d{2,3}k", bitrate):
         raise ConfigError(f'{path}: [render] mp3_bitrate must be a rate like "96k" or "128k", got {bitrate!r}')
+    # Which pronouns mean the listener in the rubric's address axis: a show's fact, so it lives
+    # in the show's config, as whole lowercase words. Empty means the axis checks nothing.
+    rubric_cfg = cfg.setdefault("rubric", {})
+    pronouns = rubric_cfg.setdefault("listener_pronouns", [])
+    if not isinstance(pronouns, list) or not all(isinstance(p, str) and re.fullmatch(r"[A-Za-z']+", p) for p in pronouns):
+        raise ConfigError(
+            f'{path}: [rubric] listener_pronouns must be a list of single words like ["they", "them", "their"], got {pronouns!r}'
+        )
+    rubric_cfg["listener_pronouns"] = [p.lower() for p in pronouns]
     try:
         # Merged over the defaults here, once, so a bad weight is a config error for every
         # command and no later step has to find it.
@@ -826,8 +835,10 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
     failed["slop"] = [] if ok else report.splitlines()
     slop_report = report.splitlines()
 
-    rubric_findings = script_rubric.check(text, mode_spec.rubric_weights)
-    rubric_report = script_rubric.format_report(rubric_findings)
+    pronouns = cfg["rubric"]["listener_pronouns"]
+    rubric_findings = script_rubric.check(text, mode_spec.rubric_weights, listener_pronouns=pronouns)
+    address_on = bool(dict(script_rubric.DEFAULT_WEIGHTS, **mode_spec.rubric_weights).get("address", 0.0))
+    rubric_report = script_rubric.format_report(rubric_findings, address_skipped=address_on and not pronouns)
     print(rubric_report, file=sys.stderr)
     failed["rubric"] = rubric_report.splitlines() if rubric_findings else []
 

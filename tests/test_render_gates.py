@@ -149,6 +149,16 @@ class RenderCase(unittest.TestCase):
 
 
 class RubricGate(RenderCase):
+    def setUp(self):
+        super().setUp()
+        # The address axis reads the listener's pronouns from the show; for these tests the shared
+        # test show's are he/him/his, so a briefing script that says "you" and "he" in one sentence
+        # is what fails. The config is put back after each test.
+        cfg = support.SHOW / "config.toml"
+        original = cfg.read_text(encoding="utf-8")
+        self.addCleanup(cfg.write_text, original, encoding="utf-8")
+        cfg.write_text(original.replace("listener_pronouns = []", 'listener_pronouns = ["he", "him", "his"]'), encoding="utf-8")
+
     def test_a_script_with_no_spine_exits_6_and_writes_nothing(self):
         code = self._run(self._script("no-spine.md", NO_SPINE))
         self.assertEqual(code, 6)
