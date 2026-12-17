@@ -256,5 +256,86 @@ class ThroughTheWriterInput(unittest.TestCase):
             self.assertNotIn("# truncated:", pipeline.build_writer_input([big]))
 
 
+class CodeFolders(unittest.TestCase):
+    """A --source folder inside a git work tree is read as code: the tracked files, minus named skips."""
+
+    @classmethod
+    def setUpClass(cls):
+        import subprocess
+
+        cls.tmp = tempfile.TemporaryDirectory()
+        repo = cls.repo = Path(cls.tmp.name) / "repo"
+        files = {
+            "src/app.py": "def handle(request):\n    return render(request)\n",
+            "README.md": "The station's gauge reader.\n",
+            ".gitignore": "ignored.py\n",
+            "ignored.py": "print('never read')\n",
+            "uv.lock": "version = 1\n",
+            "vendor/lib.py": "VENDORED = True\n",
+            "node_modules/x.js": "module.exports = 1\n",
+            # A fake value only: the test proves a committed env file is never read into a brief.
+            ".env": "TOKEN=xxxxxxxx\n",
+            "keys/server.pem": "-----BEGIN CERT-----\n",
+            "config/credentials.json": "{}\n",
+        }
+        for rel, text in files.items():
+            (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+            (repo / rel).write_text(text, encoding="utf-8")
+        (repo / "data.bin").write_bytes(b"\x00\x01binary")
+        (repo / "link.py").symlink_to(repo / "src" / "app.py")
+        subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+        subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+        err = io.StringIO()
+        with redirect_stderr(err):
+            cls.files = pipeline.resolve_sources([repo])
+        cls.err = err.getvalue()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_tracked_text_files_of_any_suffix_are_read(self):
+        self.assertEqual(
+            [f.relative_to(self.repo).as_posix() for f in self.files], [".gitignore", "README.md", "src/app.py"]
+        )
+        self.assertIn("def handle(request):", pipeline.build_writer_input(self.files))
+
+    def test_each_skip_is_named_with_its_reason(self):
+        for line in (
+            "sources: skipped uv.lock: a lockfile",
+            "sources: skipped vendor/lib.py: under vendor/, vendored or generated code",
+            "sources: skipped node_modules/x.js: under node_modules/, vendored or generated code",
+            "sources: skipped .env: named like a secret; never read",
+            "sources: skipped keys/server.pem: named like a secret; never read",
+            "sources: skipped config/credentials.json: named like a secret; never read",
+            "sources: skipped data.bin: binary",
+            "sources: skipped link.py: a symlink; never followed",
+        ):
+            self.assertIn(line, self.err)
+        self.assertNotIn("ignored.py", self.err)  # git does not track it, so it is never considered
+
+    def test_a_folder_outside_git_is_read_as_before_and_its_code_is_named(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.py").write_text("x = 1\n")
+            (Path(d) / "b.md").write_text("notes\n")
+            err = io.StringIO()
+            with redirect_stderr(err):
+                files = pipeline.resolve_sources([Path(d)])
+        self.assertEqual([f.name for f in files], ["b.md"])
+        self.assertIn("is not a git repository; 1 file(s) not read: a.py", err.getvalue())
+
+    def test_without_git_on_the_path_a_folder_is_read_as_before_and_says_so(self):
+        from unittest import mock
+
+        err = io.StringIO()
+        with mock.patch.object(pipeline.shutil, "which", return_value=None), redirect_stderr(err):
+            files = pipeline.resolve_sources([self.repo])
+        self.assertEqual([f.name for f in files], ["README.md"])
+        self.assertIn("git is not on PATH", err.getvalue())
+
+    def test_a_code_file_named_directly_is_read_as_text(self):
+        self.assertIn("def handle(request):", pipeline.build_writer_input([self.repo / "src" / "app.py"]))
+
+
 if __name__ == "__main__":
     unittest.main()
