@@ -6,7 +6,8 @@ are not dialogue):
 
 - `reaction`: a sentence that is only a canned agreement ("Exactly.", "Absolutely!",
   "Totally,", "Great point.") - the tells of a machine host agreeing with itself.
-- `stock`: stock lines that announce instead of saying ("here's the thing", "let that sink in").
+- `stock`: stock lines and teasers that announce instead of saying ("here's the thing", "let
+  that sink in", "nobody saw it coming").
 - `furniture`: show furniture no listener of a personal episode needs ("welcome back",
   "that's all for today").
 
@@ -31,7 +32,8 @@ REACTION = re.compile(
 )
 
 STOCK = re.compile(
-    r"\b(here(?:'s| is) the (?:thing|kicker|twist)|let that sink in|imagine a world|buckle up)\b",
+    r"\b(here(?:'s| is) the (?:thing|kicker|twist)|let that sink in|imagine a world|buckle up"
+    r"|nobody (?:saw (?:it|this|that) coming|expected)|you won't believe|here's where it gets)\b",
     re.IGNORECASE,
 )
 

@@ -108,7 +108,7 @@ If a gate refuses the script, the message names the turn or line and the problem
 - **Sources** can be files or folders, anywhere on disk: `.md`, `.txt`, `.pdf`, `.html` and `.url` (a list of links, fetched only with `--fetch`).
 - **Episode names** are free labels used in file names. Scripts are saved as `<show>/scripts/<date>-<episode>.md`, dated today unless you pass `--date YYYY-MM-DD`. Pass the same `--date` if you finish a script after midnight.
 - **Modes** pick the kind of episode. `briefing`, the default, is a two-host conversation about your material. `digest` summarizes documents, and its gate checks every number and name against them.
-- **Shape and length.** `--format` picks `deep-dive` (default), `brief` (one host), `critique` or `debate`. `--length short` or `long` scales the word budget by 0.5 or 1.6. `--focus "..."` adds one instruction for this episode.
+- **Shape and length.** `--format` picks `deep-dive` (default), `brief` (one host), `critique`, `debate` or `walkthrough` (a book or paper, in the author's order); each opens and ends its own way. `--length short` or `long` scales the word budget by 0.5 or 1.6. `--focus "..."` adds one instruction for this episode.
 
 <details>
 <summary><b>What a script looks like</b></summary>

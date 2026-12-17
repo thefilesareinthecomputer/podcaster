@@ -13,13 +13,13 @@ LONG = "which instrument was wrong"
 SHORT = "what the town does now"
 HEAD = [f"# q(long): {LONG}", f"# q(short): {SHORT}"]
 
-# The packaged fixture's six turns run 35, 29, 33, 28, 29 and 31 words (185 in all). A mark
+# The packaged fixture's six turns run 35, 28, 33, 28, 29 and 31 words (184 in all). A mark
 # above turn 1 and one above turn 4 put turns 1 to 3 under the long question, 4 and 5 under the
 # short one, and leave turn 0 before any section.
 MARKED = support.fixture_script(HEAD, {1: f"# q: {LONG.upper()}", 4: f"# q(short): {SHORT}"})
 EXPECTED = [
-    {"question": LONG, "size": "long", "planned_share": 0.75, "words": 90, "turns": 3, "share": 0.486, "marked": True},
-    {"question": SHORT, "size": "short", "planned_share": 0.25, "words": 60, "turns": 2, "share": 0.324, "marked": True},
+    {"question": LONG, "size": "long", "planned_share": 0.75, "words": 89, "turns": 3, "share": 0.484, "marked": True},
+    {"question": SHORT, "size": "short", "planned_share": 0.25, "words": 60, "turns": 2, "share": 0.326, "marked": True},
 ]
 
 
@@ -36,7 +36,7 @@ class Accounting(unittest.TestCase):
     def test_a_question_never_marked_is_reported_with_nothing_spoken(self):
         got = sections(support.fixture_script(HEAD, {1: f"# q(long): {LONG}"}))
         self.assertEqual(got[1], {**EXPECTED[1], "words": 0, "turns": 0, "share": 0.0, "marked": False})
-        self.assertEqual(got[0]["words"], 185 - 35)
+        self.assertEqual(got[0]["words"], 184 - 35)
 
     def test_a_mark_above_the_first_turn_opens_a_section_there(self):
         text = "# spine: s\n# q: a?\n# q: b?\n# q: a?\n[S1] one two three\n# q: b?\n[S2] four five\n"
@@ -86,7 +86,7 @@ class CheckCommand(unittest.TestCase):
         _, out, err = self.results["marked", "plain"]
         lines = [ln for ln in err.splitlines() if ln.startswith("sections:")]
         self.assertEqual(
-            lines, ["sections: q1 long 49% of words (planned 75%); q2 short 32% of words (planned 25%)"]
+            lines, ["sections: q1 long 48% of words (planned 75%); q2 short 33% of words (planned 25%)"]
         )
         self.assertNotIn("sections:", out)
 

@@ -478,7 +478,7 @@ def build_parser(prog: str = "podgen run") -> argparse.ArgumentParser:
         default=None,
         help=(
             "the episode's shape, a [formats.<name>] table in config.toml: hosts, minutes and structure "
-            "(default: [episode] format). The template has deep-dive, brief (one host), critique and debate; "
+            "(default: [episode] format). The template has deep-dive, brief (one host), critique, debate and walkthrough; "
             "an unknown name lists the show's"
         ),
     )
