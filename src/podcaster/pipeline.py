@@ -679,14 +679,15 @@ def run_args(args: argparse.Namespace) -> int:
             return code
 
         # The registry decides whether anything can be written here; the instruction above is
-        # what a person or an in-session agent needs either way. `manual` raises at once, which
-        # is exit 5. Any other writer produces the script, it is saved, and the run continues
-        # to the gates as though the file had been dropped in by hand.
+        # what a person or an in-session agent needs either way. `manual` raises ScriptNotWritten
+        # at once, which is exit 5. Any other writer produces the script, it is saved, and the run
+        # continues to the gates as though the file had been dropped in by hand; a writer that
+        # cannot do that is exit 19, so a caller can tell waiting from failure.
         try:
             writer = writers.load(writer_name)
         except writers.WriterUnavailable as e:
             print(f"writer unavailable: {e}", file=sys.stderr)
-            return missing(exits.SCRIPT_MISSING)
+            return missing(exits.WRITER_FAILED)
         if args.dry_run:
             print(f"pipeline: dry run, the {writer_name} writer was not run and no script was written", file=sys.stderr)
             return missing(exits.SCRIPT_MISSING)
@@ -704,9 +705,12 @@ def run_args(args: argparse.Namespace) -> int:
         try:
             # Only a writer that holds a model takes the machine lock; `manual` loads nothing.
             code, text = locked("pipeline", write_script) if spec and spec.resident_gb else (0, write_script())
-        except writers.WriterUnavailable as e:
+        except writers.ScriptNotWritten as e:
             print(str(e), file=sys.stderr)
             return missing(exits.SCRIPT_MISSING)
+        except writers.WriterUnavailable as e:
+            print(f"the {writer_name} writer failed: {e}", file=sys.stderr)
+            return missing(exits.WRITER_FAILED)
         if code:
             return code
         head = script_frontmatter(args.date, episode, mode.spec.name, source_files, budget, fmt["name"], context_files)
@@ -717,7 +721,7 @@ def run_args(args: argparse.Namespace) -> int:
         except ScriptError as e:
             print(f"the {writer_name} writer produced a script that does not parse: {e}", file=sys.stderr)
             print(f"it is saved at {target} so it can be read and fixed", file=sys.stderr)
-            return missing(exits.SCRIPT_MISSING)
+            return missing(exits.WRITER_FAILED)
         print(
             f"pipeline: {writer_name} wrote {target.name}"
             + (" (the brief and the sources left this machine)" if spec and spec.leaves_machine else ""),

@@ -238,7 +238,7 @@ Your shows are outside the install, so an update never touches them.
 | 2 | usage error: an unknown flag, a missing argument, or a value outside its choices |
 | 3 | slop gate failed: formulaic AI prose |
 | 4 | no usable source |
-| 5 | no script yet: write it and rerun, or the writer could not produce one |
+| 5 | no script yet: write it and rerun |
 | 6 | rubric gate failed |
 | 7 | grounding gate failed: a fact is not in the sources |
 | 8 | not enough free memory |
@@ -252,6 +252,7 @@ Your shows are outside the install, so an update never touches them.
 | 16 | unexpected fault; set `PODGEN_DEBUG=1` for the traceback, and report it |
 | 17 | this computer is not a Mac with Apple Silicon, which podgen needs |
 | 18 | the mp3 encode failed after the render; the wav is kept and its path printed |
+| 19 | the model writer could not load, failed, or wrote a script that does not parse |
 | 130 | interrupted with Ctrl-C |
 | 141 | the reader of stdout went away, as when the output is piped into `head` |
 
