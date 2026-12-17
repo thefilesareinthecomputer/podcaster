@@ -857,108 +857,55 @@ def host_engines(cfg: dict, engine: str | None) -> dict[str, str]:
     return {s: (engine or h.get("engine") or default) for s, h in cfg["hosts"].items() if s in ("s1", "s2")}
 
 
-def render_args(args: argparse.Namespace) -> int:
-    if args.fixture:
-        args.script = FIXTURE
-
-    for name in ("script", "out", "copy_to"):
-        if getattr(args, name):
-            setattr(args, name, getattr(args, name).expanduser())
-    cfg = open_config(args.config, args.show, "render")
-    if isinstance(cfg, int):
-        return cfg
-
-    host_engine_names = host_engines(cfg, args.engine)
-    # The distinct engines, in host order: each is loaded, preflighted and marked once.
-    render_engines = list(dict.fromkeys(host_engine_names.values()))
-    unknown = sorted(set(host_engine_names.values()) - set(engines.ENGINES))
-    if unknown:
-        print(
-            f"bad config: engine {unknown[0]!r} is not one of {', '.join(engines.ENGINES)}",
-            file=sys.stderr,
-        )
-        return exits.BAD_INPUT
-
-    allow = {
-        "structure": args.allow_structure_fail,
-        "slop": args.allow_slop,
-        "rubric": args.allow_rubric_fail,
-        "grounding": args.allow_ungrounded,
-    }
-    gated = run_gates(args.script, cfg, args.mode, allow)
-    if isinstance(gated, int):
-        return gated
-    if gated.code:
-        return gated.code
-
-    # The gates ran first, so a broken script on the wrong machine reports everything wrong
-    # with the script. Each distinct engine is loaded once, after its machine-size check.
+def load_engines(names: list[str]) -> dict[str, object] | int:
+    """Load each engine once, after its machine-size check. Returns exit 13 when one cannot load."""
     loaded: dict[str, object] = {}
     try:
-        for name in render_engines:
+        for name in names:
             loaded[name] = engines.load(name)
     except engines.EngineUnavailable as e:
         print(f"engine unavailable: {e}", file=sys.stderr)
         return exits.ENGINE_UNAVAILABLE
-    engine_slug = "+".join(render_engines)
-    script_bytes, text, meta, turns = gated.script_bytes, gated.text, gated.meta, gated.turns
-    mode_name, sources = gated.mode_name, gated.sources
+    return loaded
 
+
+def ready_to_render(args: argparse.Namespace, cfg: dict, names: list[str], words: int) -> tuple[str, str] | int:
+    """The memory preflight and the fixture-first gate. Returns (memory report, gate result) or an exit code."""
     # Every engine this render loads is resident at once, so the preflight asks for all of them.
-    fits, memory_report = preflight(
-        [engines.ENGINES[n] for n in render_engines], word_count(turns), cfg
-    )
+    fits, memory_report = preflight([engines.ENGINES[n] for n in names], words, cfg)
     print(memory_report, file=sys.stderr)
     if not fits:
         return exits.MEMORY
-
     # Fixture-first is per engine, so a two-engine render needs a marker for each: a proven
     # kokoro must not unlock a first full-length higgs render.
-    marker_dir = FIRST_RENDER_DIR
-    proven = {n: first_render_marker(n, marker_dir).exists() for n in render_engines}
-    for name in render_engines:
-        gate_ok, gate_report = fixture_gate(args.script, name, args.first_render_ok, marker_dir)
+    proven = {n: first_render_marker(n, FIRST_RENDER_DIR).exists() for n in names}
+    for name in names:
+        gate_ok, gate_report = fixture_gate(args.script, name, args.first_render_ok, FIRST_RENDER_DIR)
         print(gate_report, file=sys.stderr)
         if not gate_ok:
             return exits.FIRST_RENDER
     if is_fixture(args.script):
-        gate_result = "fixture"
-    elif all(proven.values()):
-        gate_result = "marker"
-    else:
-        gate_result = "bypassed with --first-render-ok"
+        return memory_report, "fixture"
+    if all(proven.values()):
+        return memory_report, "marker"
+    return memory_report, "bypassed with --first-render-ok"
 
-    rcfg = cfg["render"]
-    hosts = cfg["hosts"]
-    # Output name: <dated script stem>-<engine>-<s1 voice>-<s2 voice>-<HHMM>, so re-renders never
-    # overwrite. A voice is an id or a clip path; either way the stem is the name.
-    voices = [loaded[host_engine_names[s]].voice_for(hosts[s]) for s in ("s1", "s2")]
+
+def output_stem(args: argparse.Namespace, engine_slug: str, voices: list[str]) -> str:
+    """<dated script stem>-<engine>-<s1 voice>-<s2 voice>-<HHMM>, so re-renders never overwrite.
+
+    A voice is an id or a clip path; either way the stem is the name.
+    """
     voice_slug = "-".join(Path(v).stem.lower().replace(" ", "").replace("(", "").replace(")", "") for v in voices)
     script_stem = args.script.stem if DATED.match(args.script.stem) else f"{time.strftime('%Y-%m-%d')}-{args.script.stem}"
-    stem = args.name or f"{script_stem}-{engine_slug}-{voice_slug}-{time.strftime('%H%M')}"
-    out_dir = args.out or (Path(cfg["_root"]) / "out")
-    turn_dir = out_dir / f"{stem}-turns"
-    if args.dry_run:
-        plan = {
-            "dry_run": True,
-            "script": str(args.script),
-            "engine": engine_slug,
-            "engines": host_engine_names,
-            "mode": mode_name,
-            "voices": {"s1": voices[0], "s2": voices[1]},
-            "gates": gated.results,
-            "memory_preflight": memory_report,
-            "first_render_gate": gate_result,
-            "turns": len(turns),
-            "words": word_count(turns),
-            "would_write": [str(out_dir / f"{stem}{ext}") for ext in (".wav", ".mp3", ".md", ".json")]
-            + ([str(args.copy_to)] if args.copy_to else []),
-        }
-        print(json.dumps(plan, indent=2))
-        return exits.OK
-    turn_dir.mkdir(parents=True, exist_ok=True)
+    return args.name or f"{script_stem}-{engine_slug}-{voice_slug}-{time.strftime('%H%M')}"
 
-    t0 = time.perf_counter()
+
+def render_turns(
+    turns: list, cfg: dict, host_engine_names: dict[str, str], loaded: dict[str, object], turn_dir: Path
+) -> list[Path] | int:
+    """Render each turn to its own wav in `turn_dir`. Returns the wavs, or exit 13 leaving nothing behind."""
+    rcfg, hosts = cfg["render"], cfg["hosts"]
     turn_wavs: list[Path] = []
     for i, turn in enumerate(turns, start=1):
         speaker_cfg = hosts[turn.speaker.lower()]
@@ -990,9 +937,23 @@ def render_args(args: argparse.Namespace) -> int:
             return exits.ENGINE_UNAVAILABLE
         turn_wavs.append(wav)
         print(f"  turn {i}/{len(turns)} {turn.speaker} {voice}", file=sys.stderr)
-    render_s = time.perf_counter() - t0
+    return turn_wavs
 
-    final_wav = out_dir / f"{stem}.wav"
+
+@dataclass
+class Finished:
+    """The episode's audio once stitched: the gap plan, its length, the loudness step and the mp3."""
+
+    gaps_ms: list[int]
+    audio_s: float
+    target_lufs: float
+    loudness_note: str | None
+    mp3: Path | None
+    mp3_failed: str | None
+
+
+def finish_audio(turn_wavs: list[Path], final_wav: Path, turns: list, text: str, rcfg: dict) -> Finished:
+    """Stitch the turns with their gaps, level the loudness, then encode the mp3."""
     gaps_cfg = rcfg.get("gaps") or {"default_ms": rcfg.get("gap_ms", 350)}
     plan = gap_plan(turns, section_starts(text), gaps_cfg)
     audio_s = stitch(turn_wavs, final_wav, plan)
@@ -1007,13 +968,152 @@ def render_args(args: argparse.Namespace) -> int:
         mp3, mp3_failed = None, f"ffmpeg exited {e.returncode}"
     except subprocess.TimeoutExpired:
         mp3, mp3_failed = None, "ffmpeg ran past its time limit"
+    return Finished(plan, audio_s, target_lufs, loudness_note, mp3, mp3_failed)
+
+
+def dry_run_plan(
+    args: argparse.Namespace,
+    gated: Gated,
+    engine_slug: str,
+    host_engine_names: dict[str, str],
+    voices: list[str],
+    memory_report: str,
+    gate_result: str,
+    out_dir: Path,
+    stem: str,
+) -> dict:
+    """What `--dry-run` prints: every check's result and the files a render would write."""
+    turns = gated.turns
+    return {
+        "dry_run": True,
+        "script": str(args.script),
+        "engine": engine_slug,
+        "engines": host_engine_names,
+        "mode": gated.mode_name,
+        "voices": {"s1": voices[0], "s2": voices[1]},
+        "gates": gated.results,
+        "memory_preflight": memory_report,
+        "first_render_gate": gate_result,
+        "turns": len(turns),
+        "words": word_count(turns),
+        "would_write": [str(out_dir / f"{stem}{ext}") for ext in (".wav", ".mp3", ".md", ".json")]
+        + ([str(args.copy_to)] if args.copy_to else []),
+    }
+
+
+def render_log(
+    args: argparse.Namespace,
+    gated: Gated,
+    engine_slug: str,
+    host_engine_names: dict[str, str],
+    voices: list[str],
+    gate_result: str,
+    done: Finished,
+    render_s: float,
+    final_wav: Path,
+    script_copy: Path,
+) -> dict:
+    """The render's JSON log, keys in their published order."""
+    turns = gated.turns
+    deliverable = done.mp3 or final_wav
+    m = gated.metrics
+    return {
+        "script": str(args.script),
+        "episode": gated.meta.get("episode"),
+        "format": gated.meta.get("format"),
+        "engine": engine_slug,
+        "engines": host_engine_names,
+        "mode": gated.mode_name,
+        "voices": {"s1": voices[0], "s2": voices[1]},
+        "structure_gate": gated.results["structure"],
+        "slop_gate": gated.results["slop"],
+        "rubric_gate": gated.results["rubric"],
+        "grounding_gate": gated.results["grounding"],
+        "sources": [str(s) for s in gated.sources],
+        "context": [str(c) for c in gated.context],
+        "first_render_gate": gate_result,
+        "turns": len(turns),
+        "words": word_count(turns),
+        "metrics": m,
+        "gaps_ms": done.gaps_ms,
+        "loudness": {"target_lufs": done.target_lufs, "result": done.loudness_note or "normalized"},
+        "audio_seconds": round(done.audio_s, 1),
+        "render_seconds": round(render_s, 1),
+        "rtf": round(render_s / done.audio_s, 3) if done.audio_s else None,
+        "wav": str(final_wav),
+        "mp3": str(done.mp3) if done.mp3 else None,
+        "script_copy": str(script_copy),
+        "copied_to": str(args.copy_to / deliverable.name) if args.copy_to else None,
+    }
+
+
+def render_args(args: argparse.Namespace) -> int:
+    if args.fixture:
+        args.script = FIXTURE
+
+    for name in ("script", "out", "copy_to"):
+        if getattr(args, name):
+            setattr(args, name, getattr(args, name).expanduser())
+    cfg = open_config(args.config, args.show, "render")
+    if isinstance(cfg, int):
+        return cfg
+
+    host_engine_names = host_engines(cfg, args.engine)
+    # The distinct engines, in host order: each is loaded, preflighted and marked once.
+    render_engines = list(dict.fromkeys(host_engine_names.values()))
+    unknown = sorted(set(host_engine_names.values()) - set(engines.ENGINES))
+    if unknown:
+        print(
+            f"bad config: engine {unknown[0]!r} is not one of {', '.join(engines.ENGINES)}",
+            file=sys.stderr,
+        )
+        return exits.BAD_INPUT
+
+    allow = {gate: getattr(args, ALLOW_FLAGS[gate].removeprefix("--").replace("-", "_")) for gate in ALLOW_FLAGS}
+    gated = run_gates(args.script, cfg, args.mode, allow)
+    if isinstance(gated, int):
+        return gated
+    if gated.code:
+        return gated.code
+
+    # The gates ran first, so a broken script on the wrong machine reports everything wrong
+    # with the script.
+    loaded = load_engines(render_engines)
+    if isinstance(loaded, int):
+        return loaded
+    engine_slug = "+".join(render_engines)
+    turns = gated.turns
+    ready = ready_to_render(args, cfg, render_engines, word_count(turns))
+    if isinstance(ready, int):
+        return ready
+    memory_report, gate_result = ready
+
+    rcfg = cfg["render"]
+    voices = [loaded[host_engine_names[s]].voice_for(cfg["hosts"][s]) for s in ("s1", "s2")]
+    stem = output_stem(args, engine_slug, voices)
+    out_dir = args.out or (Path(cfg["_root"]) / "out")
+    turn_dir = out_dir / f"{stem}-turns"
+    if args.dry_run:
+        plan = dry_run_plan(args, gated, engine_slug, host_engine_names, voices, memory_report, gate_result, out_dir, stem)
+        print(json.dumps(plan, indent=2))
+        return exits.OK
+    turn_dir.mkdir(parents=True, exist_ok=True)
+
+    t0 = time.perf_counter()
+    turn_wavs = render_turns(turns, cfg, host_engine_names, loaded, turn_dir)
+    if isinstance(turn_wavs, int):
+        return turn_wavs
+    render_s = time.perf_counter() - t0
+
+    final_wav = out_dir / f"{stem}.wav"
+    done = finish_audio(turn_wavs, final_wav, turns, gated.text, rcfg)
     if not args.keep_turns:
         shutil.rmtree(turn_dir, ignore_errors=True)
 
     script_copy = out_dir / f"{stem}.md"
-    script_copy.write_bytes(script_bytes)
+    script_copy.write_bytes(gated.script_bytes)
 
-    deliverable = mp3 or final_wav
+    deliverable = done.mp3 or final_wav
     if args.copy_to:
         args.copy_to.mkdir(parents=True, exist_ok=True)
         shutil.copy2(deliverable, args.copy_to / deliverable.name)
@@ -1021,7 +1121,7 @@ def render_args(args: argparse.Namespace) -> int:
 
     # These engines have now finished a render on this machine, so full-length scripts are allowed on them.
     for name in render_engines:
-        marker = first_render_marker(name, marker_dir)
+        marker = first_render_marker(name, FIRST_RENDER_DIR)
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(f"{time.strftime('%Y-%m-%d')} {args.script}\n")
 
@@ -1032,39 +1132,12 @@ def render_args(args: argparse.Namespace) -> int:
         f"questions {m['question_share']:.0%}, S1 share {m['turn_share'].get('S1', 0):.0%}",
         file=sys.stderr,
     )
-    log = {
-        "script": str(args.script),
-        "episode": meta.get("episode"),
-        "format": meta.get("format"),
-        "engine": engine_slug,
-        "engines": host_engine_names,
-        "mode": mode_name,
-        "voices": {"s1": voices[0], "s2": voices[1]},
-        "structure_gate": gated.results["structure"],
-        "slop_gate": gated.results["slop"],
-        "rubric_gate": gated.results["rubric"],
-        "grounding_gate": gated.results["grounding"],
-        "sources": [str(s) for s in sources],
-        "context": [str(c) for c in gated.context],
-        "first_render_gate": gate_result,
-        "turns": len(turns),
-        "words": word_count(turns),
-        "metrics": m,
-        "gaps_ms": plan,
-        "loudness": {"target_lufs": target_lufs, "result": loudness_note or "normalized"},
-        "audio_seconds": round(audio_s, 1),
-        "render_seconds": round(render_s, 1),
-        "rtf": round(render_s / audio_s, 3) if audio_s else None,
-        "wav": str(final_wav),
-        "mp3": str(mp3) if mp3 else None,
-        "script_copy": str(script_copy),
-        "copied_to": str(args.copy_to / deliverable.name) if args.copy_to else None,
-    }
+    log = render_log(args, gated, engine_slug, host_engine_names, voices, gate_result, done, render_s, final_wav, script_copy)
     (out_dir / f"{stem}.json").write_text(json.dumps(log, indent=2) + "\n")
     print(json.dumps(log, indent=2))
-    if mp3_failed:
+    if done.mp3_failed:
         print(
-            f"mp3 failed: {mp3_failed}; the wav is kept at {final_wav}. Encode it with: "
+            f"mp3 failed: {done.mp3_failed}; the wav is kept at {final_wav}. Encode it with: "
             f"ffmpeg -i {shlex.quote(str(final_wav))} -b:a {shlex.quote(rcfg['mp3_bitrate'])} "
             f"{shlex.quote(str(final_wav.with_suffix('.mp3')))}",
             file=sys.stderr,
