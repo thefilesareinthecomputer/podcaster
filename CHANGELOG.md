@@ -21,6 +21,12 @@ the release PR into `main` turns that heading into the version.
   what is particular to their mode; the shared craft is in `rules.md`. Each format opens and ends
   its own way, and a new `walkthrough` format takes a book or a paper in the author's order.
   Existing shows keep their own prompts and formats; copy from a fresh `podgen init` to adopt.
+- `podgen write`'s instruction for a person or agent writing the script now names the show's
+  rules file and both persona files beside the mode's brief, since the template's briefs no longer
+  repeat the shared rules.
+- `tools/narrative_compare.py` (development only, not installed) compares two sets of scripts on
+  tells, slop findings, opening kinds, the second turn and outline questions, and checks a folder
+  of blind A/B pairs.
 
 ## v0.6.0 - 2026-12-16
 
