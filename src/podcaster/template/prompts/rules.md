@@ -54,6 +54,7 @@ Three modes, and the script moves between them the way two people in a room with
 
 - Sentences a person would say. Short beats long; short means fewer clauses, not clipped fragments in a row. Dependent clauses stacked in one sentence are toxic to radio; split them.
 - Fragments are allowed where a person would use one. Contractions always.
+- Vary how turns begin. A run of turns that each open on "And", "So" or "That's" is a tic of written dialogue; start on the thing the host is saying.
 - Intense and deep where the material is, terse where it is not. Never stuffy, never corny, never a pep talk, never a lecture.
 - No emoji, no hook lines, no teaser constructions, no sentence that announces what the next sentence will do, no name stacks (two named sources in one turn at most). American spelling.
 - Only people, studies and events present in the material. If something is not in the sources, a host says so instead of filling it in.
@@ -62,10 +63,10 @@ Three modes, and the script moves between them the way two people in a room with
 
 An ellipsis is the longest beat the engine gives, about a quarter second; a comma or a spaced hyphen is a short breath; a question mark lifts the line end; markdown is read aloud as the word asterisk. Write for that.
 
-- Vary sentence length inside a turn, and vary turn length across the episode: a long turn, then a short one, where the talk would run that way.
+- Vary sentence length inside a turn, and use the whole of the turn band below across the episode: some turns near its short end, some near its long end, the way talk runs short when a point lands and long when a host is working something out. A scene where every turn runs about thirty-five words reads like a form being filled in.
 - An ellipsis for a real pause, a few times an episode, never as a drumroll before a reveal.
 - A spaced hyphen for an aside - the kind a host drops mid-thought - closed the same way.
-- Turns of roughly 20 to 45 words. Under about eight words the voice goes flat and rushed; bundle a short line into the neighboring turn unless the short line is the point.
+- Turns of 20 to 45 words; in the briefing and digest modes the rubric refuses a turn outside that band. Under about eight words the voice goes flat and rushed, so a short reaction rides at the start of a longer turn. A quote is never trimmed or reworded to fit the band; split the turn around it instead.
 - No markdown inside a line: no asterisks, no underscores, no backticks, no brackets other than the speaker tag.
 - Numbers, names and acronyms spelled the way they should sound. Ninety-two, not 92. A D R, not ADR. Plain letters, no accents.
 
