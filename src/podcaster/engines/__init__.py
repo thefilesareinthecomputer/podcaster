@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import importlib
 import os
-import subprocess
 import sys
 from dataclasses import dataclass
 
@@ -149,8 +148,7 @@ def mlx_load_model(engine: str):
 
 
 def machine_memory_gb() -> int:
-    out = subprocess.run([guard.SYSCTL, "-n", "hw.memsize"], capture_output=True, text=True, check=True, timeout=guard.SYSTEM_TOOL_TIMEOUT_S)
-    return int(out.stdout.strip()) // (1024**3)
+    return guard.memsize_bytes() // (1024**3)
 
 
 def available_on_this_machine(memory_gb: int | None = None) -> list[str]:

@@ -81,7 +81,13 @@ def single_instance(lock_file: Path | None = None):
         fh.close()
 
 
-def _vm_stat_pages(text: str) -> dict[str, int]:
+def run_vm_stat() -> str:
+    """`vm_stat`'s output: the page counts free_memory_gb and the render preflight read."""
+    return subprocess.run([VM_STAT], capture_output=True, text=True, check=True, timeout=SYSTEM_TOOL_TIMEOUT_S).stdout
+
+
+def vm_stat_pages(text: str) -> dict[str, int]:
+    """Each `Pages ...:` line of `vm_stat` output as a count. Each caller picks the keys it trusts."""
     pages = {}
     for line in text.splitlines():
         if ":" in line and line.startswith("Pages"):
@@ -90,11 +96,14 @@ def _vm_stat_pages(text: str) -> dict[str, int]:
     return pages
 
 
+def memsize_bytes() -> int:
+    """Installed memory, from `sysctl hw.memsize`."""
+    return int(subprocess.run([SYSCTL, "-n", "hw.memsize"], capture_output=True, text=True, check=True, timeout=SYSTEM_TOOL_TIMEOUT_S).stdout)
+
+
 def free_memory_gb(vm_stat_text: str | None = None, page_size: int = 16384) -> float:
     """Memory that can be claimed now: free, inactive, speculative and purgeable pages."""
-    if vm_stat_text is None:
-        vm_stat_text = subprocess.run([VM_STAT], capture_output=True, text=True, check=True, timeout=SYSTEM_TOOL_TIMEOUT_S).stdout
-    p = _vm_stat_pages(vm_stat_text)
+    p = vm_stat_pages(run_vm_stat() if vm_stat_text is None else vm_stat_text)
     claimable = sum(p.get(k, 0) for k in ("Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"))
     return claimable * page_size / (1024**3)
 
@@ -117,7 +126,7 @@ def cap_mlx_memory(fraction: float = MLX_MEMORY_FRACTION) -> int:
     with a traceback; callers map the error to a refusal that names the reason."""
     import mlx.core as mx
 
-    total = int(subprocess.run([SYSCTL, "-n", "hw.memsize"], capture_output=True, text=True, check=True, timeout=SYSTEM_TOOL_TIMEOUT_S).stdout)
+    total = memsize_bytes()
     cap = int(total * fraction)
     mx.set_memory_limit(cap)
     mx.set_cache_limit(MLX_CACHE_GB * 1024**3)

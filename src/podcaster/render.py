@@ -300,18 +300,13 @@ def parse_vm_stat(text: str) -> int:
         page_size = int(first.split("page size of")[1].split("bytes")[0].strip())
     if page_size is None:
         raise RuntimeError("vm_stat output has no page size in its header line")
-    pages = 0
-    for line in text.splitlines()[1:]:
-        key, _, value = line.partition(":")
-        if key.strip() in VM_STAT_FREE_KEYS:
-            pages += int(value.strip().rstrip("."))
-    return pages * page_size
+    pages = guard.vm_stat_pages(text)
+    return sum(pages.get(key, 0) for key in VM_STAT_FREE_KEYS) * page_size
 
 
 def free_memory_bytes() -> int:
     """Free memory right now, measured with `vm_stat`."""
-    out = subprocess.run([guard.VM_STAT], capture_output=True, text=True, check=True, timeout=guard.SYSTEM_TOOL_TIMEOUT_S)
-    return parse_vm_stat(out.stdout)
+    return parse_vm_stat(guard.run_vm_stat())
 
 
 def estimate_render_bytes(
