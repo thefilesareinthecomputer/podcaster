@@ -43,10 +43,14 @@ def strip_frontmatter(text: str) -> tuple[dict[str, str], str, int]:
     raise ScriptError("line 1: frontmatter opened with --- but never closed")
 
 
-def parse_script(text: str) -> list[Turn]:
-    """Return one Turn per tagged line. Raise ScriptError naming the first bad line."""
+def turns_with_lines(text: str, refuse_dash: bool = False) -> list[tuple[int, Turn]]:
+    """Return (file line number, Turn) pairs. Raise ScriptError naming the first bad line.
+
+    Line numbers are 1-based and count the frontmatter. `refuse_dash` also refuses a turn that
+    starts with '-', which parse_script needs and the rubric and grounding readers do not.
+    """
     _, body, offset = strip_frontmatter(text)
-    turns: list[Turn] = []
+    pairs: list[tuple[int, Turn]] = []
     for i, raw in enumerate(body.splitlines(), start=offset + 1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -59,12 +63,17 @@ def parse_script(text: str) -> list[Turn]:
         # an option however it was quoted, so `[S1] -o /tmp/x` would redirect its output.
         # Turn text is model-generated from source material now, so this is refused here
         # rather than per engine.
-        if text.startswith("-"):
+        if refuse_dash and text.startswith("-"):
             raise ScriptError(f"line {i}: a turn cannot start with '-'; it reads as an option to the engine")
-        turns.append(Turn(speaker=m.group(1), text=text))
-    if not turns:
+        pairs.append((i, Turn(speaker=m.group(1), text=text)))
+    if not pairs:
         raise ScriptError("no turns found")
-    return turns
+    return pairs
+
+
+def parse_script(text: str) -> list[Turn]:
+    """Return one Turn per tagged line. Raise ScriptError naming the first bad line."""
+    return [turn for _, turn in turns_with_lines(text, refuse_dash=True)]
 
 
 def sources_from_meta(meta: dict[str, str], key: str = "sources") -> list[Path]:

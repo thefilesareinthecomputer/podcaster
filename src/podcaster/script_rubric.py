@@ -24,7 +24,7 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from podcaster.script_format import TAG, ScriptError, Turn, strip_frontmatter
+from podcaster.script_format import TAG, ScriptError, Turn, strip_frontmatter, turns_with_lines  # noqa: F401 (re-exported)
 
 AXES = ("spine", "turn_length", "address")
 DEFAULT_WEIGHTS: dict[str, float] = {axis: 1.0 for axis in AXES}
@@ -55,28 +55,6 @@ class Finding:
     def as_dict(self) -> dict:
         """The slop linter's finding shape, so both gates can be printed the same way."""
         return {"line": self.line, "category": self.axis, "message": self.message}
-
-
-def turns_with_lines(text: str) -> list[tuple[int, Turn]]:
-    """Return (file line number, Turn) pairs, walking the body the way `parse_script` does.
-
-    `parse_script` returns turns without their line numbers, and every finding here names a
-    line, so the walk is repeated rather than re-derived. Line numbers are 1-based and count
-    the frontmatter, matching the numbers `ScriptError` reports.
-    """
-    _, body, offset = strip_frontmatter(text)
-    pairs: list[tuple[int, Turn]] = []
-    for i, raw in enumerate(body.splitlines(), start=offset + 1):
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
-        m = TAG.match(line)
-        if not m:
-            raise ScriptError(f"line {i}: expected a line starting with [S1] or [S2]")
-        pairs.append((i, Turn(speaker=m.group(1), text=m.group(2).strip())))
-    if not pairs:
-        raise ScriptError("no turns found")
-    return pairs
 
 
 def check_spine(text: str) -> list[Finding]:
