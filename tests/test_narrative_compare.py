@@ -91,6 +91,17 @@ class Compare(unittest.TestCase):
         for measure in ("tells", "slop_per_1000_words", "turn_length_cv", "top_opener_share"):
             self.assertIn(measure, failed)
 
+    def test_a_linter_that_gives_no_result_fails_instead_of_counting_zero(self):
+        from unittest import mock
+
+        old, new = self.sets([OLD], [NEW])
+        broken = Path(self.enterContext(tempfile.TemporaryDirectory())) / "slop_check.py"
+        broken.write_text("import sys\nsys.exit(2)\n", encoding="utf-8")
+        with mock.patch.object(self.tool.paths, "SLOP_CHECK", broken):
+            code, out, err = self.run_tool([old, new])
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("the slop linter gave no result", err)
+
     def test_plain_output_shows_both_sets(self):
         old, new = self.sets([OLD], [NEW])
         code, out, _ = self.run_tool([old, new])
@@ -133,6 +144,16 @@ class Pairs(unittest.TestCase):
         code, out, err = support.run_main(self.tool.main, ["--pairs", self.pairs()])
         self.assertEqual(code, 0, err)
         self.assertIn("3 pairs", out)
+
+    def test_a_key_line_must_name_the_pair_exactly(self):
+        folder = Path(self.pairs())
+        key = folder / "KEY.md"
+        # material-1's line removed: material-10 does not exist, but its name contains material-1.
+        lines = [ln for ln in key.read_text(encoding="utf-8").splitlines() if not ln.startswith("- material-1:")]
+        key.write_text("\n".join(lines + ["- material-10: A is old, B is new"]) + "\n", encoding="utf-8")
+        code, out, err = support.run_main(self.tool.main, ["--pairs", str(folder)])
+        self.assertEqual(code, 1, out + err)
+        self.assertIn("material-1 with which of A and B", err)
 
     def test_each_defect_fails_and_is_named(self):
         cases = {

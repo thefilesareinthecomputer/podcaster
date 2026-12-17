@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from importlib.metadata import version
@@ -69,11 +70,16 @@ def lint_count(path: Path) -> int:
             text=True,
             timeout=LINT_TIMEOUT_S,
         )
-        return len(json.loads(proc.stdout or "[]"))
     except subprocess.TimeoutExpired as e:
         raise LintError(f"the slop linter ran past {LINT_TIMEOUT_S}s on {path}") from e
+    # The linter exits 0 clean and 1 with findings, and prints a JSON list either way; anything
+    # else is a crash, which must not be read as a clean script.
+    if proc.returncode not in (0, 1) or not proc.stdout.strip():
+        raise LintError(f"the slop linter gave no result for {path} (exit {proc.returncode}): {proc.stderr.strip()}")
+    try:
+        return len(json.loads(proc.stdout))
     except json.JSONDecodeError as e:
-        raise LintError(f"the slop linter gave no JSON for {path}: {proc.stderr.strip()}") from e
+        raise LintError(f"the slop linter gave no result for {path}: output was not JSON") from e
 
 
 def measure(folder: Path) -> dict:
@@ -164,7 +170,8 @@ def check_pairs(folder: Path) -> int:
         if not sources[0] or sources[0] != sources[1]:
             problems.append(f"{pair}: A.md and B.md must name the same sources in their frontmatter, got {sources}")
         if key_text is not None:
-            line = next((ln for ln in key_text.splitlines() if pair.name in ln), "")
+            named = re.compile(rf"(?<![\w-]){re.escape(pair.name)}(?![\w-])")
+            line = next((ln for ln in key_text.splitlines() if named.search(ln)), "")
             if "old" not in line or "new" not in line:
                 problems.append(f"{key} has no line naming {pair.name} with which of A and B is old and new")
     for problem in problems:
