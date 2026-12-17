@@ -129,6 +129,34 @@ def mattr(tokens: list[str], window: int = 50) -> float:
     return sum(ratios) / len(ratios)
 
 
+CONTRAST = re.compile(r"\b(?:rather than|instead of)\b", re.IGNORECASE)
+OPENER_WORD = re.compile(r"[a-z0-9']+")
+
+
+def top_opener(turns: list[Turn]) -> dict:
+    """The most repeated first two words of a turn, punctuation and case aside, with its count.
+
+    A tie goes to the opener heard first. No turns gives an empty opener and a count of 0.
+    """
+    counts: dict[str, int] = {}
+    for t in turns:
+        opener = " ".join(OPENER_WORD.findall(t.text.lower())[:2])
+        counts[opener] = counts.get(opener, 0) + 1
+    if not counts:
+        return {"text": "", "count": 0}
+    text = max(counts, key=lambda k: counts[k])  # max keeps the first of equal counts
+    return {"text": text, "count": counts[text]}
+
+
+def turn_length_cv(words: list[int]) -> float:
+    """Population standard deviation of turn lengths over their mean: 0 when every turn is as long."""
+    if not words or not sum(words):
+        return 0.0
+    mean = sum(words) / len(words)
+    variance = sum((w - mean) ** 2 for w in words) / len(words)
+    return round(variance**0.5 / mean, 3)
+
+
 def metrics(turns: list[Turn]) -> dict:
     """Reference-free script measures for the render log. Logged, not gated, until there is a corpus to calibrate on."""
     tokens = _tokens(turns)
@@ -145,6 +173,9 @@ def metrics(turns: list[Turn]) -> dict:
         "question_share": round(sum(t.text.rstrip().endswith("?") for t in turns) / len(turns), 3) if turns else 0.0,
         "turn_share": {s: round(sum(t.speaker == s for t in turns) / len(turns), 3) for s in SPEAKERS if turns},
         "longest_statement_run": longest,
+        "top_opener": top_opener(turns),
+        "turn_length_cv": turn_length_cv(words),
+        "contrast_count": sum(len(CONTRAST.findall(t.text)) for t in turns),
     }
 
 
@@ -208,6 +239,49 @@ def _size(m: re.Match) -> str:
 def question_key(question: str) -> str:
     """How two outline lines are recognized as the same question: case and spacing ignored."""
     return " ".join(question.lower().split())
+
+
+QUESTION_SEPARATOR = " | "
+
+
+def recorded_questions(meta: dict) -> list[str]:
+    """The user's questions a script's frontmatter records under `questions:`, in order."""
+    raw = meta.get("questions", "")
+    return [q.strip() for q in raw.split(QUESTION_SEPARATOR.strip()) if q.strip()]
+
+
+def _same_question(a: str, b: str) -> bool:
+    """Case, spacing and a final question mark aside, which the brief tells the writer to drop."""
+    return question_key(a).rstrip("?").rstrip() == question_key(b).rstrip("?").rstrip()
+
+
+def questions_errors(text: str) -> list[str]:
+    """Where a script's outline departs from the questions its frontmatter records. Empty: it matches.
+
+    With no `questions:` in the frontmatter the writer planned its own outline, and nothing is
+    held. Otherwise every distinct `# q` question, in the order it first appears and with any
+    size mark, has to be the recorded question at that place; the first difference is named.
+    """
+    meta, body, _ = strip_frontmatter(text)
+    expected = recorded_questions(meta)
+    if not expected:
+        return []
+    found: list[str] = []
+    for raw in body.splitlines():
+        m = OUTLINE.match(raw.strip())
+        if m and not any(_same_question(m.group("question").strip(), q) for q in found):
+            found.append(m.group("question").strip())
+    for i, (got, want) in enumerate(zip(found, expected), start=1):
+        if not _same_question(got, want):
+            return [f"outline question {i} is {got!r}; the frontmatter's questions: give {want!r} there, word for word"]
+    if len(found) < len(expected):
+        return [
+            f"the outline has {len(found)} question(s) and the frontmatter's questions: lists {len(expected)}; "
+            f"missing: {expected[len(found)]!r}"
+        ]
+    if len(found) > len(expected):
+        return [f"outline question {len(expected) + 1} is {found[len(expected)]!r}; the frontmatter's questions: list only {len(expected)}"]
+    return []
 
 
 def planned_outline(text: str) -> list[Question]:

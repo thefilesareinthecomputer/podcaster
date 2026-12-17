@@ -87,3 +87,71 @@ class LocalWriterHeader(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+QUESTIONED = """---
+date: 2026-09-19
+episode: Q
+questions: How does a script get from text to audio? | What stops a render from locking up?
+---
+# spine: does the render stay safe on a small machine
+# q: How does a script get from text to audio
+# q(long): What stops a render from locking up
+[S1] The volunteer has logged rain by hand since nineteen sixty-one, and the county sensor four hundred feet away recorded nothing at all over the same wet month.
+[S2] Four hundred feet is nothing in a rainstorm, so one of those two instruments is broken, and the town spent two budget cycles assuming it was the hand log.
+"""
+
+
+class QuestionsHoldTheOutline(unittest.TestCase):
+    """A script whose frontmatter records the user's questions must carry them as its outline."""
+
+    def errors(self, text):
+        from podcaster.script_format import questions_errors
+
+        return questions_errors(text)
+
+    def test_the_questions_in_order_pass_with_sizes_and_without_final_question_marks(self):
+        self.assertEqual(self.errors(QUESTIONED), [])
+
+    def test_a_reworded_question_fails_naming_the_first_difference(self):
+        text = QUESTIONED.replace("# q: How does a script get from text to audio", "# q: How a script becomes audio")
+        self.assertEqual(
+            self.errors(text),
+            ["outline question 1 is 'How a script becomes audio'; the frontmatter's questions: give "
+             "'How does a script get from text to audio?' there, word for word"],
+        )
+
+    def test_reordered_questions_fail(self):
+        text = QUESTIONED.replace(
+            "# q: How does a script get from text to audio\n# q(long): What stops a render from locking up",
+            "# q(long): What stops a render from locking up\n# q: How does a script get from text to audio",
+        )
+        self.assertIn("outline question 1 is 'What stops a render from locking up'", self.errors(text)[0])
+
+    def test_a_dropped_or_added_question_fails(self):
+        dropped = QUESTIONED.replace("# q(long): What stops a render from locking up\n", "")
+        self.assertEqual(
+            self.errors(dropped),
+            ["the outline has 1 question(s) and the frontmatter's questions: lists 2; "
+             "missing: 'What stops a render from locking up?'"],
+        )
+        added = QUESTIONED.replace("# q(long): What stops", "# q: what else\n# q(long): What stops")
+        self.assertIn("outline question 2 is 'what else'", self.errors(added)[0])
+
+    def test_a_script_without_recorded_questions_is_not_held_to_any(self):
+        text = QUESTIONED.replace("questions: How does a script get from text to audio? | What stops a render from locking up?\n", "")
+        self.assertEqual(self.errors(text.replace("# q: How", "# q: why")), [])
+
+    def test_podgen_check_exits_12_on_a_reworded_question(self):
+        import tempfile
+        from pathlib import Path
+
+        import support
+        from podcaster import render
+
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "2026-09-19-Q.md"
+            path.write_text(QUESTIONED.replace("# q: How does", "# q: How exactly does"), encoding="utf-8")
+            code, _, err = support.run_main(render.check_main, ["--script", str(path)])
+        self.assertEqual(code, 12, err)
+        self.assertIn("structure gate: outline question 1 is 'How exactly does a script get from text to audio'", err)

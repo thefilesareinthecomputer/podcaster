@@ -65,7 +65,7 @@ class Formats(unittest.TestCase):
                 )
             printed = "".join(str(c.args[0]) for c in err.write.call_args_list if c.args)
             self.assertIn("Focus for this episode: the third source", printed)
-            self.assertIn("1. open on a scene", printed)  # the deep-dive structure list from config.toml
+            self.assertIn("1. the moment, claim or number the episode turns on, from the sources", printed)  # deep-dive in config.toml
 
     def test_unknown_format_exits_1(self):
         with tempfile.TemporaryDirectory() as d:

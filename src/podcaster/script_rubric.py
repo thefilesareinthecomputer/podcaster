@@ -5,7 +5,8 @@ Three axes, all read off the script text alone with no writer, model or engine i
 
 - `spine`: a `# spine:` comment line sits between the frontmatter and the first turn.
 - `turn_length`: every turn falls inside the brief's 20 to 45 word band.
-- `address`: the script does not switch address mode inside a single sentence.
+- `address`: the script does not switch address mode inside a single sentence, read with the
+  pronouns a show names for its listener in `[rubric] listener_pronouns` (none: not checked).
 
 Findings come back in the slop linter's shape (line, category, message) so a caller can
 print them the way `render.slop_gate` prints its own.
@@ -34,11 +35,9 @@ DEFAULT_LOW = 20
 DEFAULT_HIGH = 45
 
 SECOND_PERSON = frozenset({"you", "your", "you're", "you've", "yours"})
-# Only the masculine third person counts as a reference to the listener: prompts/briefs/briefing.md
-# addresses one listener and the hosts call him "he" between themselves. she/her/hers/they/
-# them/their are left out on purpose, since in these scripts they name a source or a third
-# party rather than the listener, and flagging them would cost false findings.
-THIRD_PERSON_LISTENER = frozenset({"he", "him", "his"})
+# Which third-person pronouns mean the listener is a show's own fact, not the engine's: a show
+# sets them in [rubric] listener_pronouns, and with none set the address axis checks nothing
+# and says so in the report.
 
 WORD = re.compile(r"[a-z']+")
 SENTENCE_SPLIT = re.compile(r"(?<=[.?!])\s+")
@@ -95,8 +94,8 @@ def _sentences(text: str) -> list[str]:
     return [s for s in (part.strip() for part in SENTENCE_SPLIT.split(text)) if s]
 
 
-def check_address(pairs: list[tuple[int, Turn]]) -> list[Finding]:
-    """Flag a sentence that addresses the listener as "you" and describes him as "he" at once.
+def check_address(pairs: list[tuple[int, Turn]], listener_pronouns) -> list[Finding]:
+    """Flag a sentence that addresses the listener as "you" and in the third person at once.
 
     prompts/briefs/briefing.md allows all three address modes in one script and asks that the script
     switch between them at turn boundaries, never mid-sentence. A turn whose sentences use
@@ -104,16 +103,19 @@ def check_address(pairs: list[tuple[int, Turn]]) -> list[Finding]:
 
     The heuristic is deliberately narrow. It cannot tell "you" said to the co-host from "you"
     said to the listener, so it fires only on the combination that is wrong under either
-    reading: a second-person pronoun and he/him/his inside the same sentence. A mid-sentence
+    reading: a second-person pronoun and one of the show's `listener_pronouns` inside the
+    same sentence. Pronouns that name a source or a third party in the show's scripts belong
+    out of that list, or every mention of them is a false finding. A mid-sentence
     switch worded some other way is missed, which is the trade taken to keep false findings
     near zero.
     """
+    listener = frozenset(listener_pronouns)
     findings = []
     for line, turn in pairs:
         for sentence in _sentences(turn.text):
             words = set(WORD.findall(sentence.lower()))
             second = sorted(words & SECOND_PERSON)
-            third = sorted(words & THIRD_PERSON_LISTENER)
+            third = sorted(words & listener)
             if second and third:
                 findings.append(
                     Finding(
@@ -133,8 +135,12 @@ def check(
     rubric_weights: dict[str, float] | None = None,
     low: int = DEFAULT_LOW,
     high: int = DEFAULT_HIGH,
+    listener_pronouns=(),
 ) -> list[Finding]:
     """Run every axis the weights do not zero out, returning findings sorted by line.
+
+    The address axis also needs the show's `listener_pronouns`; with none it finds nothing,
+    and `format_report(..., address_skipped=True)` says so.
 
     `rubric_weights` is a mode's `ModeSpec.rubric_weights`, merged over the defaults, so a
     partial dict only changes the axes it names. A weight of 0.0 means the axis never runs,
@@ -148,20 +154,25 @@ def check(
     findings: list[Finding] = []
     if weights.get("spine", 0.0):
         findings += check_spine(text)
-    if weights.get("turn_length", 0.0) or weights.get("address", 0.0):
+    address = bool(weights.get("address", 0.0)) and bool(listener_pronouns)
+    if weights.get("turn_length", 0.0) or address:
         pairs = turns_with_lines(text)
         if weights.get("turn_length", 0.0):
             findings += check_turn_length(pairs, low=low, high=high)
-        if weights.get("address", 0.0):
-            findings += check_address(pairs)
+        if address:
+            findings += check_address(pairs, listener_pronouns)
     return sorted(findings, key=lambda f: (f.line, AXES.index(f.axis)))
 
 
-def format_report(findings: list[Finding]) -> str:
-    """The slop gate's report style: a counted header line, then one line per finding."""
+ADDRESS_SKIPPED = "  address: skipped; [rubric] listener_pronouns in config.toml is empty, so no sentence is checked"
+
+
+def format_report(findings: list[Finding], address_skipped: bool = False) -> str:
+    """The slop gate's report style: a counted header line, a line for a skipped address axis, then one line per finding."""
     counts = {axis: sum(1 for f in findings if f.axis == axis) for axis in AXES}
     header = f"rubric: {len(findings)} finding(s); " + ", ".join(f"{axis} {counts[axis]}" for axis in AXES)
-    return "\n".join([header] + [f"  {f.line} [{f.axis}] {f.message}" for f in findings])
+    skipped = [ADDRESS_SKIPPED] if address_skipped else []
+    return "\n".join([header] + skipped + [f"  {f.line} [{f.axis}] {f.message}" for f in findings])
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -186,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"bad script: {e}", file=sys.stderr)
         return 1
 
-    print(format_report(findings))
+    print(format_report(findings, address_skipped="address" not in weights))
     return 1 if findings else 0
 
 
