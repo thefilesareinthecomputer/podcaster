@@ -642,6 +642,18 @@ class Gated:
     metrics: dict = field(default_factory=dict)
 
 
+def metrics_line(m: dict) -> str:
+    """One stderr line of the script measures, for render and plain check alike."""
+    opener = m["top_opener"]
+    return (
+        f"metrics: distinct2 {m['distinct_2']:.2f}, mattr {m['mattr_50']:.2f}, "
+        f"turn words mean {m['turn_words_mean']:.0f} max {m['turn_words_max']}, "
+        f"turn length cv {m['turn_length_cv']:.2f}, top opener {opener['text']!r} x{opener['count']}, "
+        f"contrasts {m['contrast_count']}, "
+        f"questions {m['question_share']:.0%}, S1 share {m['turn_share'].get('S1', 0):.0%}"
+    )
+
+
 def sections_line(planned: list[dict]) -> str:
     """One stderr line: each planned question's size and its share of the words against its plan."""
     if not planned:
@@ -1133,13 +1145,7 @@ def render_args(args: argparse.Namespace) -> int:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(f"{time.strftime('%Y-%m-%d')} {args.script}\n")
 
-    m = gated.metrics
-    print(
-        f"metrics: distinct2 {m['distinct_2']:.2f}, mattr {m['mattr_50']:.2f}, "
-        f"turn words mean {m['turn_words_mean']:.0f} max {m['turn_words_max']}, "
-        f"questions {m['question_share']:.0%}, S1 share {m['turn_share'].get('S1', 0):.0%}",
-        file=sys.stderr,
-    )
+    print(metrics_line(gated.metrics), file=sys.stderr)
     log = render_log(args, gated, engine_slug, host_engine_names, voices, gate_result, done, render_s, final_wav, script_copy)
     (out_dir / f"{stem}.json").write_text(json.dumps(log, indent=2) + "\n")
     print(json.dumps(log, indent=2))
@@ -1221,6 +1227,7 @@ def check_main(argv: list[str] | None = None) -> int:
             )
         )
     else:
+        print(metrics_line(gated.metrics), file=sys.stderr)
         for gate in GATE_EXITS:
             print(f"{gate} {gated.results[gate]}")
     return gated.code
