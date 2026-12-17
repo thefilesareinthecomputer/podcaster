@@ -24,7 +24,7 @@ import wave
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from podcaster import engines, exits, grounding_check, guard, modes, paths, script_rubric
+from podcaster import engines, exits, grounding_check, guard, modes, paths, script_rubric, script_tells
 from podcaster.script_format import (
     ScriptError,
     gap_plan,
@@ -414,12 +414,12 @@ def fixture_gate(
 
 SLOP_CHECK = paths.SLOP_CHECK
 SLOP_TIMEOUT_S = 60  # a long script lints in under a second; past this the linter is stuck
-HARD_CATEGORIES = {"symbol", "filler", "sycophancy", "meta", "hedge", "emoji"}
+HARD_CATEGORIES = {"symbol", "filler", "sycophancy", "meta", "hedge", "emoji", "tell"}
 CADENCE_WORDS_PER_HIT = 400  # more than one antithesis per 400 words fails
 
 
 def slop_gate(script: Path, words: int, checker: Path = SLOP_CHECK) -> tuple[bool, str]:
-    """Run the slop linter. Return (ok, report). Hard categories and cadence density fail; handwave only warns.
+    """Run the slop linter and the dialogue tells check. Return (ok, report). Hard categories and cadence density fail; handwave only warns.
 
     A missing linter is a supported state, not an error: the gate skips with a message and the
     render continues. The linter ships vendored in the package at vendor/slop_check.py. It is
@@ -445,6 +445,9 @@ def slop_gate(script: Path, words: int, checker: Path = SLOP_CHECK) -> tuple[boo
         findings = json.loads(proc.stdout or "[]")
     except json.JSONDecodeError:
         return False, f"slop gate: could not parse linter output\n{proc.stdout}{proc.stderr}"
+    # The dialogue tells the rules ban by name and the vendored linter, which is never edited
+    # here, does not know: script_tells.py, counted as hard findings.
+    findings += script_tells.find(script.read_text(encoding="utf-8"))
     hard = [f for f in findings if f.get("category") in HARD_CATEGORIES]
     cadence = [f for f in findings if f.get("category") == "cadence"]
     other = [f for f in findings if f not in hard and f not in cadence]
