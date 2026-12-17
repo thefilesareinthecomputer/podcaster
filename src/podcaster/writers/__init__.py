@@ -35,6 +35,10 @@ class WriterUnavailable(RuntimeError):
     """The writer cannot run here. The message says why."""
 
 
+class ScriptNotWritten(WriterUnavailable):
+    """No writer runs here: a person or an agent writes the script from the instruction (exit 5)."""
+
+
 @dataclass(frozen=True)
 class Brief:
     """Everything prompt-shaped one write needs, in parts, so a writer uses what it can.

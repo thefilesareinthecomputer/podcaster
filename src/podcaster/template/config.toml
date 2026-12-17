@@ -116,6 +116,7 @@ kokoro_model = "mlx-community/Kokoro-82M-bf16"
 higgs_model = "mlx-community/higgs-audio-v2-3B-mlx-q8"
 sample_rate = 24000               # kokoro output rate; apple output is resampled to this
 mp3_bitrate = "96k"
+loudness_lufs = -16               # the finished episode is normalized to this integrated loudness (ffmpeg loudnorm)
 apple_rate_wpm = 175              # `say -r`, words per minute
 preflight_headroom_gb = 1.0       # free memory the preflight insists on beyond the estimated need
 

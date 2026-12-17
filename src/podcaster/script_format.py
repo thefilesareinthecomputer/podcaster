@@ -43,10 +43,14 @@ def strip_frontmatter(text: str) -> tuple[dict[str, str], str, int]:
     raise ScriptError("line 1: frontmatter opened with --- but never closed")
 
 
-def parse_script(text: str) -> list[Turn]:
-    """Return one Turn per tagged line. Raise ScriptError naming the first bad line."""
+def turns_with_lines(text: str, refuse_dash: bool = False) -> list[tuple[int, Turn]]:
+    """Return (file line number, Turn) pairs. Raise ScriptError naming the first bad line.
+
+    Line numbers are 1-based and count the frontmatter. `refuse_dash` also refuses a turn that
+    starts with '-', which parse_script needs and the rubric and grounding readers do not.
+    """
     _, body, offset = strip_frontmatter(text)
-    turns: list[Turn] = []
+    pairs: list[tuple[int, Turn]] = []
     for i, raw in enumerate(body.splitlines(), start=offset + 1):
         line = raw.strip()
         if not line or line.startswith("#"):
@@ -54,17 +58,22 @@ def parse_script(text: str) -> list[Turn]:
         m = TAG.match(line)
         if not m:
             raise ScriptError(f"line {i}: expected a line starting with [S1] or [S2]")
-        text = m.group(2).strip()
+        said = m.group(2).strip()
         # A turn is passed to an engine as an argv element, and `say` reads a leading dash as
         # an option however it was quoted, so `[S1] -o /tmp/x` would redirect its output.
         # Turn text is model-generated from source material now, so this is refused here
         # rather than per engine.
-        if text.startswith("-"):
+        if refuse_dash and said.startswith("-"):
             raise ScriptError(f"line {i}: a turn cannot start with '-'; it reads as an option to the engine")
-        turns.append(Turn(speaker=m.group(1), text=text))
-    if not turns:
+        pairs.append((i, Turn(speaker=m.group(1), text=said)))
+    if not pairs:
         raise ScriptError("no turns found")
-    return turns
+    return pairs
+
+
+def parse_script(text: str) -> list[Turn]:
+    """Return one Turn per tagged line. Raise ScriptError naming the first bad line."""
+    return [turn for _, turn in turns_with_lines(text, refuse_dash=True)]
 
 
 def sources_from_meta(meta: dict[str, str], key: str = "sources") -> list[Path]:
@@ -363,16 +372,3 @@ def structure_check(turns: list[Turn], questions: list[str], gate: dict) -> list
             if b in low:
                 fails.append(f"turn {i} ({t.speaker}) contains {b!r}")
     return fails
-
-
-def read_script(path: str) -> tuple[dict[str, str], list[Turn]]:
-    meta, turns, _ = read_script_full(path)
-    return meta, turns
-
-
-def read_script_full(path: str) -> tuple[dict[str, str], list[Turn], list[str]]:
-    """Frontmatter, turns and the outline questions."""
-    with open(path, encoding="utf-8") as fh:
-        text = fh.read()
-    meta, _, _ = strip_frontmatter(text)
-    return meta, parse_script(text), outline(text)

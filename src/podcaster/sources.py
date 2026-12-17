@@ -1,15 +1,13 @@
-"""Read the source material for an episode: every supported file under a folder, recursively.
+"""Turn one source file into text. pipeline.py picks the files and marks and caps the result.
 
 Text (.md, .txt) is read as is. PDF pages come through pypdf with a `# page N` marker each.
 HTML files go through trafilatura for the main text. A .url file holds one URL per line and is
-fetched only when the caller passes `fetch=True`; by default nothing leaves the machine and the
-file is listed as skipped. Every file gets a `# source:` header. A word cap truncates with a
-visible `# truncated` marker, never silently.
+fetched only when the caller passes a `fetch` function; by default nothing leaves the machine
+and the file is listed as skipped.
 """
 
 from __future__ import annotations
 
-import sys
 from ipaddress import IPv4Address, IPv6Address, ip_address
 from pathlib import Path
 from socket import gaierror, getaddrinfo
@@ -24,11 +22,6 @@ EXTENSIONS = TEXT + PDF + HTML + URLS
 DEFAULT_MAX_WORDS = 20000
 
 Fetch = Callable[[str], str]  # url -> html
-
-
-def source_files(folder: Path) -> list[Path]:
-    """Readable files under `folder`. Symlinks are skipped: see readable_file()."""
-    return sorted(p for p in folder.rglob("*") if readable_file(p) and p.suffix.lower() in EXTENSIONS)
 
 
 def readable_file(path: Path) -> bool:
@@ -127,23 +120,3 @@ def read_one(path: Path, fetch: Fetch | None) -> tuple[str, list[str]]:
         except OSError as e:
             notes.append(f"skipped {url}: {e}")
     return "\n\n".join(parts), notes
-
-
-def read_sources(folder: Path, fetch: Fetch | None = None, max_words: int = DEFAULT_MAX_WORDS) -> str:
-    """Concatenate the files with a header naming each one, relative to `folder`, capped at `max_words`."""
-    parts: list[str] = []
-    for p in source_files(folder):
-        try:
-            text, notes = read_one(p, fetch)
-        except Exception as e:  # a corrupt PDF or HTML file skips with a note; the rest of the folder still reads
-            text, notes = "", [f"skipped {p.relative_to(folder)}: {type(e).__name__}: {e}"]
-        for note in notes:
-            print(f"sources: {note}", file=sys.stderr)
-        if text:
-            parts.append(f"# source: {p.relative_to(folder)}\n\n{text}\n")
-    joined = "\n".join(parts)
-    words = joined.split()
-    if len(words) > max_words:
-        print(f"sources: {len(words)} words, cut to {max_words}; raise [sources] max_words to keep more", file=sys.stderr)
-        return " ".join(words[:max_words]) + f"\n\n# truncated: {len(words) - max_words} words cut\n"
-    return joined

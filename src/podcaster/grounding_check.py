@@ -382,7 +382,7 @@ def any_source(script_text: str, writer_input: str) -> list[Finding]:
 
     Raises `ScriptError` when the script text is not a valid script.
     """
-    from podcaster.script_rubric import turns_with_lines
+    from podcaster.script_format import turns_with_lines
 
     source = source_text_from_input(writer_input)
     source_facts = extract_facts(source)

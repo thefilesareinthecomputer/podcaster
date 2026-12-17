@@ -5,6 +5,23 @@ the release PR into `main` turns that heading into the version.
 
 ## Unreleased
 
+- The render log and `podgen check --json` list the `context` files the script's frontmatter
+  names; `check --json` also lists the `sources`.
+- `[render] mp3_bitrate` must be a rate like `"96k"`; anything else is a config error (exit 1)
+  before a render starts.
+- A mode that skips the grounding gate no longer checks whether a listed path outside the show and
+  home exists; it names such a path as outside instead of found or not found.
+- `podgen render` runs the script gates before loading an engine, so on a Mac too small for the
+  engine a broken script reports its gate failures instead of only the memory refusal.
+- New exit code 18: the mp3 encode failed after the render. The wav is kept, the render log is
+  written with it as the deliverable, and the ffmpeg command to encode it is printed. It used to
+  exit 16, an unexpected fault.
+- New exit code 19: a model writer could not load, failed, or wrote a script that does not parse.
+  Exit 5 now means only that no script exists yet (the manual writer's wait), so a caller can tell
+  waiting from failure.
+- Every episode is loudness-normalized to `[render] loudness_lufs` (-16 LUFS by default) with
+  ffmpeg's `loudnorm` before the mp3 is made. The render log's `loudness` records the target and
+  whether it ran; without ffmpeg it is skipped with the reason.
 - An outline question can carry a size: `# q(short): ...` or `# q(long): ...`, with a plain
   `# q: ...` as medium. The brief tells the writer how the word budget divides between them, by
   the weights in a show's new `[outline]` table (1, 2 and 3 unless set). A size other than those

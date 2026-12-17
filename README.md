@@ -34,7 +34,7 @@ You need:
 
 - A Mac with Apple Silicon and macOS 26 or later.
 - [uv](https://docs.astral.sh/uv/). Install it with `brew install uv`. It installs Python 3.12 if you don't have it.
-- `ffmpeg`, for mp3 output and for the macOS voices. Install it with `brew install ffmpeg`.
+- `ffmpeg`, for mp3 output, for leveling each episode's loudness and for the macOS voices. Install it with `brew install ffmpeg`.
 
 Install a release. Every release is tagged `v<version>` on the [releases page](https://github.com/thefilesareinthecomputer/podcaster/releases). Without a clone, install straight from GitHub:
 
@@ -65,7 +65,7 @@ podgen render --fixture
 ```
 
 1. The first run creates your default show at `~/podcasts/default`. See [Shows](#shows).
-2. The wav, mp3, a copy of the script and a JSON log are written to `~/podcasts/default/out/`.
+2. The wav, mp3, a copy of the script and a JSON log are written to `~/podcasts/default/out/`. The episode is normalized to -16 LUFS before the mp3 is made; `[render] loudness_lufs` in `config.toml` sets the target, and the log's `loudness` says whether it ran.
 3. Each engine renders only this sample until it has finished one render on your Mac, so a new engine is never first tried on a full episode.
 
 ## How to drive this repo's CLI
@@ -170,7 +170,7 @@ To make a different podcast, edit a show's prompts, voices and config. The code 
 An AI agent working in another repository can make an episode from its own notes:
 
 1. `podgen write --show <show> --source <notes> --episode <name> --json` exits 5 and prints one JSON object: the target `script` path, `budget_words`, the `frontmatter` and the full `instruction`.
-2. The agent writes the script to that path. `podgen check --show <show> --script <path> --json` reports every gate at once, with the exit code of the first that failed, and the script's `metrics`: words per planned section, the longest run without a question, and per-source coverage.
+2. The agent writes the script to that path. `podgen check --show <show> --script <path> --json` reports every gate at once, with the exit code of the first that failed, the `sources` and `context` files the script's frontmatter names, and the script's `metrics`: words per planned section, the longest run without a question, and per-source coverage.
 3. `podgen run --show <show> --source <notes> --episode <name>` exits 0 when it renders, and prints the JSON log, with the audio and script paths, to stdout. `--copy-to <folder>` also copies the mp3 and its script into the agent's own folder.
 
 For a sandboxed run:
@@ -192,7 +192,7 @@ For a sandboxed run:
 - **Exit code 14, permission denied.** A sandbox or file permissions refused a path; the message names it. Point `--show`, `--out` or `PODGEN_HOME` at a folder the run may write.
 - **Exit code 15, a download failed.** Check the network and run `podgen download` again; it resumes.
 - **The macOS voices fail.** The default voices, "Evan (Enhanced)" and "Zoe (Premium)", need downloading first: **System Settings > Accessibility > Spoken Content > System Voice > Manage Voices**. Or set `apple_voice` in your show's `voices/voices.toml`.
-- **No mp3, and the log shows `"mp3": null`.** `ffmpeg` is missing. Install it with `brew install ffmpeg`.
+- **No mp3, and the log shows `"mp3": null`.** `ffmpeg` is missing, so the loudness step was skipped too (the log's `loudness` says so). Install it with `brew install ffmpeg`.
 - **Exit code 1, "bad config", with `--show`.** That show doesn't exist yet. Run `podgen init` on the folder first.
 
 ## Updating
@@ -238,7 +238,7 @@ Your shows are outside the install, so an update never touches them.
 | 2 | usage error: an unknown flag, a missing argument, or a value outside its choices |
 | 3 | slop gate failed: formulaic AI prose |
 | 4 | no usable source |
-| 5 | no script yet: write it and rerun, or the writer could not produce one |
+| 5 | no script yet: write it and rerun |
 | 6 | rubric gate failed |
 | 7 | grounding gate failed: a fact is not in the sources |
 | 8 | not enough free memory |
@@ -251,6 +251,8 @@ Your shows are outside the install, so an update never touches them.
 | 15 | a model download failed or could not start (network, a refused repo, or `HF_HUB_OFFLINE` set) |
 | 16 | unexpected fault; set `PODGEN_DEBUG=1` for the traceback, and report it |
 | 17 | this computer is not a Mac with Apple Silicon, which podgen needs |
+| 18 | the mp3 encode failed after the render; the wav is kept and its path printed |
+| 19 | the model writer could not load, failed, or wrote a script that does not parse |
 | 130 | interrupted with Ctrl-C |
 | 141 | the reader of stdout went away, as when the output is piped into `head` |
 
