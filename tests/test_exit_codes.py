@@ -24,6 +24,7 @@ class Mp3Failure(RenderCase):
             mock.patch.object(engines, "load", return_value=WritingEngine()),
             mock.patch.object(render, "slop_gate", return_value=(True, "skipped")),
             mock.patch.object(render, "to_mp3", side_effect=failure),
+            mock.patch.object(render, "normalize_loudness", return_value=None),
             mock.patch.object(render, "FIRST_RENDER_DIR", self.markers),
             contextlib.redirect_stderr(err),
         ):

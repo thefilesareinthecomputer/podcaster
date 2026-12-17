@@ -107,6 +107,8 @@ class RenderCase(unittest.TestCase):
     """A temp repo root with a proven engine marker, and the patched render call itself."""
 
     ENGINE = "kokoro"
+    # What the loudness step returns: None is normalized, a string is why it was skipped.
+    NORMALIZE_RESULT = None
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -129,6 +131,7 @@ class RenderCase(unittest.TestCase):
             mock.patch.object(engines, "load", return_value=engine or WritingEngine()),
             mock.patch.object(render, "slop_gate", return_value=(True, "skipped")),
             mock.patch.object(render, "to_mp3", return_value=None),
+            mock.patch.object(render, "normalize_loudness", return_value=self.NORMALIZE_RESULT) as self.normalized,
             mock.patch.object(render, "FIRST_RENDER_DIR", self.markers),
         ):
             return render.main(
