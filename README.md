@@ -34,24 +34,23 @@ You need:
 
 - A Mac with Apple Silicon and macOS 26 or later.
 - [uv](https://docs.astral.sh/uv/). Install it with `brew install uv`. It installs Python 3.12 if you don't have it.
-- `ffmpeg`, for mp3 output and for the macOS voices. Install it with `brew install ffmpeg`.
+- `ffmpeg`, for mp3 output, for leveling each episode's loudness and for the macOS voices. Install it with `brew install ffmpeg`.
 
 Install a release. Every release is tagged `v<version>` on the [releases page](https://github.com/thefilesareinthecomputer/podcaster/releases). Without a clone, install straight from GitHub:
 
 ```bash
-uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.4.2 \
-  -c https://raw.githubusercontent.com/thefilesareinthecomputer/podcaster/v0.4.2/constraints.txt
+uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.5.0 \
+  -c https://raw.githubusercontent.com/thefilesareinthecomputer/podcaster/v0.5.0/constraints.txt
 podgen --version
 ```
 
-From a clone, install the release tag straight out of it. The checkout and any work in it stay as they are:
+From a clone, install the release tag straight out of it. Run this inside the clone; the checkout and any work in it stay as they are:
 
 ```bash
-CLONE="$HOME/podcaster"   # where you cloned it
-git -C "$CLONE" fetch --tags
-git -C "$CLONE" show v0.4.2:constraints.txt > /tmp/podgen-constraints.txt
-uv tool install --reinstall "git+file://$CLONE@v0.4.2" -c /tmp/podgen-constraints.txt
+c="$(mktemp)" && git fetch --tags && git show v0.5.0:constraints.txt > "$c" && uv tool install --reinstall "git+file://$PWD@v0.5.0" -c "$c"; rm -f "$c"
 ```
+
+The release's pins go to a private temp file, each step runs only if the one before it worked, and the temp file is removed either way.
 
 - **Either way podgen runs from its own copy** in uv's tool folder, so the clone can change or move without affecting it.
 - **podgen runs only on a Mac with Apple Silicon.** On anything else every command refuses at startup with exit 17 and says why; `--help` and `--version` still answer.
@@ -66,7 +65,7 @@ podgen render --fixture
 ```
 
 1. The first run creates your default show at `~/podcasts/default`. See [Shows](#shows).
-2. The wav, mp3, a copy of the script and a JSON log are written to `~/podcasts/default/out/`.
+2. The wav, mp3, a copy of the script and a JSON log are written to `~/podcasts/default/out/`. The episode is normalized to -16 LUFS before the mp3 is made; `[render] loudness_lufs` in `config.toml` sets the target, and the log's `loudness` says whether it ran.
 3. Each engine renders only this sample until it has finished one render on your Mac, so a new engine is never first tried on a full episode.
 
 ## How to drive this repo's CLI
@@ -126,12 +125,18 @@ sources: ~/notes/project/report.md
 words: 185
 ---
 # spine: the one question the whole episode answers
+# q(long): the sub-question that gets the most room
+# q: a sub-question of ordinary size
 [S1] First host's line.
 [S2] Second host's line.
 ```
 
 - `podgen write` prints the frontmatter block. Copy it as given.
 - `# spine:` names the question the episode answers. The rubric gate requires it.
+- `# q:` lines are the outline, one sub-question each. They are optional unless your show sets `require_outline = true`.
+  A line may carry a size, `# q(short):` or `# q(long):`, and a plain `# q:` is medium.
+  The writer's brief states how the word budget divides between the questions, by the weights in `[outline]` in your `config.toml` (1, 2 and 3 unless you change them).
+  Repeat a `# q` line directly above the turn that opens its scene, and `podgen check` measures the split: a `sections:` line on stderr, and `metrics.sections` in `--json` and the render log, give each question's words and turns against its planned share. It is measured, not gated.
 - Every other line is one turn: the speaker tag, a space, then the line.
 - [`src/podcaster/fixtures/short.md`](src/podcaster/fixtures/short.md) is a complete example, and your show's `prompts/rules.md` has the full writing rules.
 
@@ -165,7 +170,7 @@ To make a different podcast, edit a show's prompts, voices and config. The code 
 An AI agent working in another repository can make an episode from its own notes:
 
 1. `podgen write --show <show> --source <notes> --episode <name> --json` exits 5 and prints one JSON object: the target `script` path, `budget_words`, the `frontmatter` and the full `instruction`.
-2. The agent writes the script to that path. `podgen check --show <show> --script <path> --json` reports every gate at once, with the exit code of the first that failed.
+2. The agent writes the script to that path. `podgen check --show <show> --script <path> --json` reports every gate at once, with the exit code of the first that failed, the `sources` and `context` files the script's frontmatter names, and the script's `metrics`: words per planned section, the longest run without a question, and per-source coverage.
 3. `podgen run --show <show> --source <notes> --episode <name>` exits 0 when it renders, and prints the JSON log, with the audio and script paths, to stdout. `--copy-to <folder>` also copies the mp3 and its script into the agent's own folder.
 
 For a sandboxed run:
@@ -187,7 +192,7 @@ For a sandboxed run:
 - **Exit code 14, permission denied.** A sandbox or file permissions refused a path; the message names it. Point `--show`, `--out` or `PODGEN_HOME` at a folder the run may write.
 - **Exit code 15, a download failed.** Check the network and run `podgen download` again; it resumes.
 - **The macOS voices fail.** The default voices, "Evan (Enhanced)" and "Zoe (Premium)", need downloading first: **System Settings > Accessibility > Spoken Content > System Voice > Manage Voices**. Or set `apple_voice` in your show's `voices/voices.toml`.
-- **No mp3, and the log shows `"mp3": null`.** `ffmpeg` is missing. Install it with `brew install ffmpeg`.
+- **No mp3, and the log shows `"mp3": null`.** `ffmpeg` is missing, so the loudness step was skipped too (the log's `loudness` says so). Install it with `brew install ffmpeg`.
 - **Exit code 1, "bad config", with `--show`.** That show doesn't exist yet. Run `podgen init` on the folder first.
 
 ## Updating
@@ -200,7 +205,7 @@ uv tool install --reinstall git+https://github.com/thefilesareinthecomputer/podc
 podgen download
 ```
 
-- **From a clone**, run the clone lane's three commands with the new tag.
+- **From a clone**, run the clone lane's command with the new tag.
 - **To roll back**, run the same command with an older tag.
 - **`uv tool upgrade` does not update podgen.** A tag never moves, so it reports nothing to upgrade.
 - **Always pass `-c`.** A reinstall without it silently drops every pin and picks the newest libraries.
@@ -233,7 +238,7 @@ Your shows are outside the install, so an update never touches them.
 | 2 | usage error: an unknown flag, a missing argument, or a value outside its choices |
 | 3 | slop gate failed: formulaic AI prose |
 | 4 | no usable source |
-| 5 | no script yet: write it and rerun, or the writer could not produce one |
+| 5 | no script yet: write it and rerun |
 | 6 | rubric gate failed |
 | 7 | grounding gate failed: a fact is not in the sources |
 | 8 | not enough free memory |
@@ -246,6 +251,8 @@ Your shows are outside the install, so an update never touches them.
 | 15 | a model download failed or could not start (network, a refused repo, or `HF_HUB_OFFLINE` set) |
 | 16 | unexpected fault; set `PODGEN_DEBUG=1` for the traceback, and report it |
 | 17 | this computer is not a Mac with Apple Silicon, which podgen needs |
+| 18 | the mp3 encode failed after the render; the wav is kept and its path printed |
+| 19 | the model writer could not load, failed, or wrote a script that does not parse |
 | 130 | interrupted with Ctrl-C |
 | 141 | the reader of stdout went away, as when the output is piped into `head` |
 
@@ -256,6 +263,7 @@ The gates run in this order: structure, slop, rubric, grounding, memory, first r
 | Option | Commands | What it does |
 |---|---|---|
 | `--source <paths>` | `write`, `run` | files or folders to read; `--recursive` includes subfolders |
+| `--context <paths>` | `write`, `run` | background read like a source: the brief says the episode is not about it, a scaled budget leaves it out, the grounding gate reads it, and the script records it as `context:` |
 | `--episode <name>` | `write`, `run` | the episode label, default `A` |
 | `--date YYYY-MM-DD` | `write`, `run` | the script's date, default today |
 | `--new-version` | `write`, `run` | write a fresh version instead of reusing the newest script |
@@ -288,6 +296,7 @@ Only one `podgen` run loads a model at a time; a second one exits with code 11 i
 
 - **Renders and writers are offline.** They load models from the local cache with Hugging Face's offline switch held on for the whole process, so they never ask huggingface.co whether a newer model exists, and a model that is missing is refused rather than fetched.
 - **Two commands use the network, only when you run them:** `podgen download` fetches models from `mlx-community/` on Hugging Face (weights, configs and tokenizer files; never Python files or pickles), and `--fetch` downloads the links in `.url` sources.
+- **Models are pinned.** Each model is fetched and loaded at a fixed commit, so an update to a model repo never changes your renders. A new commit arrives only with a podgen release, and `podgen info` shows the commit of each model. A show that names its own model sets `<engine>_revision` beside it (see the comment in `config.toml`).
 - **No telemetry.** podgen sends none, and sets `HF_HUB_DISABLE_TELEMETRY=1` for the libraries it loads.
 - **Your material:** sources, scripts and renders stay in your show folder. Each render's JSON log records the source paths.
 - **The writer:** the default `manual` writer sends nothing anywhere. If an AI agent writes your script, the brief goes wherever that agent sends its messages.
@@ -306,19 +315,19 @@ uv run podgen --help          # the working tree; the installed podgen stays on 
 
 The repo follows the uv tools SOP: one uv version (0.13.13, pinned in CI and in `pyproject.toml`'s `[tool.uv] required-version`), and the steps below.
 
-**Branches.** Work lands on `develop`, the default branch. `main` changes only by a pull request from `develop`, and every merge into `main` is a release.
+**Branches.** Work lands on `develop`, the default branch. `main` changes only by a pull request from `develop`, and every merge into `main` is a release. A feature branch is deleted, locally and on GitHub, as soon as its pull request merges; `develop` and `main` are never deleted.
 
 **Versions.** The version lives only in `pyproject.toml`.
-- `develop` carries the next version as a dev release, for example `0.5.0.dev1`, so a build from it never reports a release's version. CI refuses a PR into `develop` without `.dev`.
-- After each release, set the next one: `uv version --bump minor --bump dev`.
+- `develop` carries a dev release, for example `0.5.1.dev1`, so a build from it never reports a release's version. CI refuses a PR into `develop` without `.dev`.
+- After each release, move `develop` to the next patch's dev release: `uv version --bump patch --bump dev`. That presumes nothing about the next release; its size (major, minor or patch) is chosen when the release PR is made.
 
 **A release:**
-1. On `develop`, run `uv version --bump stable` (`0.5.0.dev1` -> `0.5.0`), or `uv version X.Y.Z` for a fix-only release. Turn CHANGELOG's Unreleased heading into the version.
+1. On `develop`, set the release's number for the size chosen: `uv version --bump stable` for a patch (`0.5.1.dev1` -> `0.5.1`), `uv version --bump minor` or `--bump major` otherwise, or `uv version X.Y.Z`. Turn CHANGELOG's Unreleased heading into the version.
 2. Do the manual release checks (a fixture render on this Mac) and record them in the release PR.
 3. Open the PR from `develop` into `main`. CI requires a final version higher than `main`'s and a current `constraints.txt`.
 4. Merge it with a merge commit and the subject `Release: v<version> <summary>`, never squash or rebase.
-5. After the tests pass, CI tags `v<version>` and publishes the release.
-6. Back on `develop`, bump to the next dev version.
+5. After the tests pass, CI tags `v<version>` and publishes the release. Release tags are protected: none can be deleted, moved or force-updated.
+6. Back on `develop`, run `uv version --bump patch --bump dev`.
 
 An urgent fix takes the same route. Revert or finish unready work on `develop`, fix it there, and release at once.
 

@@ -3,8 +3,8 @@ name: ci
 # Work lands on develop, which carries the next version as a dev release (X.Y.Z.devN); the
 # dev-version job holds every PR into develop to that. main changes only by a release PR from
 # develop: the version job makes it a final version higher than main's with a current
-# constraints.txt, and after the merge the release job tags v<version> and publishes it once
-# the tests pass. Install a release with:
+# constraints.txt, and after the merge and the tests the decide and release jobs tag
+# v<version> and publish its release. Install a release with:
 #   uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v<version> \
 #     -c https://raw.githubusercontent.com/thefilesareinthecomputer/podcaster/v<version>/constraints.txt
 
@@ -93,13 +93,19 @@ jobs:
             exit 1
           fi
 
-  release:
+  # The release is split so no checkout, build or repo code runs beside the write token:
+  # `decide` reads the version and proves the package builds, with read-only access, and
+  # `release` only creates the tag and the release from its output. Installs come from the
+  # tag, so no files are attached. Release tags are protected by a ruleset (refs/tags/v*: no
+  # deletion, update or force-update, no bypass), so an install pinned to a tag always gets
+  # the code it was released with; creating a new tag stays open for this job.
+  decide:
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    permissions:
-      contents: write
+    outputs:
+      tag: ${{ steps.decide.outputs.tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -121,12 +127,20 @@ jobs:
             exit 1
           fi
 
-      - name: Build
+      - name: The package builds
         run: uv build
 
-      - name: Publish
+  release:
+    needs: decide
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Tag and release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.decide.outputs.tag }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.decide.outputs.tag }}
           SHA: ${{ github.sha }}
-        run: gh release create "${TAG}" dist/* --target "${SHA}" --title "${TAG}" --generate-notes
+        run: gh release create "${TAG}" --repo "${REPO}" --target "${SHA}" --title "${TAG}" --generate-notes

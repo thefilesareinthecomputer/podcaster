@@ -5,7 +5,6 @@ from podcaster import paths
 from podcaster.script_format import (
     ScriptError,
     parse_script,
-    read_script,
     sources_from_meta,
     strip_frontmatter,
     word_count,
@@ -16,7 +15,8 @@ FIXTURE = str(paths.FIXTURE)
 
 class ParseScript(unittest.TestCase):
     def test_fixture_parses_six_turns_alternating(self):
-        meta, turns = read_script(FIXTURE)
+        text = Path(FIXTURE).read_text(encoding="utf-8")
+        meta, turns = strip_frontmatter(text)[0], parse_script(text)
         self.assertEqual(meta["episode"], "fixture")
         self.assertEqual(len(turns), 6)
         self.assertEqual([t.speaker for t in turns], ["S1", "S2"] * 3)

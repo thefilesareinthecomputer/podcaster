@@ -28,18 +28,23 @@ def two_page_pdf(path: Path) -> Path:
 
 
 class ReadSources(unittest.TestCase):
+    """Each file kind through the live path: a folder resolved, then the writer input built."""
+
+    def read(self, folder: Path, fetch=None) -> str:
+        return pipeline.build_writer_input(pipeline.resolve_sources([folder]), fetch)
+
     def test_pdf_pages_are_marked(self):
         with tempfile.TemporaryDirectory() as d:
             two_page_pdf(Path(d) / "paper.pdf")
-            text = sources.read_sources(Path(d))
-        self.assertIn("# source: paper.pdf", text)
+            text = self.read(Path(d))
+        self.assertIn("<<< source: paper.pdf >>>", text)
         self.assertIn("# page 1\n\nfirst page words", text)
         self.assertIn("# page 2\n\nsecond page words", text)
 
     def test_html_keeps_the_article_and_drops_the_nav(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "page.html").write_text(HTML)
-            text = sources.read_sources(Path(d))
+            text = self.read(Path(d))
         self.assertIn("article body", text)
         self.assertNotIn("menu menu", text)
 
@@ -48,9 +53,9 @@ class ReadSources(unittest.TestCase):
             (Path(d) / "links.url").write_text("# comment\nhttps://example.test/a\n")
             err = io.StringIO()
             with redirect_stderr(err):
-                self.assertEqual(sources.read_sources(Path(d)), "")
+                self.assertNotIn("https://example.test/a", self.read(Path(d)))
             self.assertIn("pass --fetch", err.getvalue())
-            text = sources.read_sources(Path(d), fetch=lambda url: HTML)
+            text = self.read(Path(d), fetch=lambda url: HTML)
         self.assertIn("# url: https://example.test/a", text)
         self.assertIn("article body", text)
 
@@ -63,26 +68,18 @@ class ReadSources(unittest.TestCase):
             (Path(d) / "note.md").write_text("kept\n")
             err = io.StringIO()
             with redirect_stderr(err):
-                text = sources.read_sources(Path(d), fetch=boom)
+                text = self.read(Path(d), fetch=boom)
         self.assertIn("kept", text)
         self.assertIn("skipped https://example.test/a: down", err.getvalue())
 
-    def test_cap_truncates_with_a_marker(self):
-        with tempfile.TemporaryDirectory() as d:
-            (Path(d) / "big.txt").write_text("w " * 500)
-            err = io.StringIO()
-            with redirect_stderr(err):
-                text = sources.read_sources(Path(d), max_words=100)
-        self.assertIn("# truncated:", text)
-        self.assertIn("cut to 100", err.getvalue())
-        self.assertLess(len(text.split()), 120)
-
-    def test_text_files_still_concatenate_in_order(self):
+    def test_text_files_concatenate_in_name_order_and_unknown_kinds_are_left_out(self):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "b.txt").write_text("second\n")
             (Path(d) / "a.md").write_text("first\n")
             (Path(d) / "skip.docx").write_bytes(b"x")
-            self.assertEqual(sources.read_sources(Path(d)), "# source: a.md\n\nfirst\n\n# source: b.txt\n\nsecond\n")
+            self.assertEqual(
+                self.read(Path(d)), "<<< source: a.md >>>\n\nfirst\n\n<<< source: b.txt >>>\n\nsecond"
+            )
 
 
 class FetchGuards(unittest.TestCase):
@@ -115,6 +112,36 @@ class FetchGuards(unittest.TestCase):
                 with self.subTest(block=block, address=str(form)):
                     self.assertFalse(sources.publicly_routable(form))
 
+    def test_the_downloader_refuses_local_addresses_on_its_own(self):
+        # The second layer: trafilatura vets the address it actually connected to, after DNS
+        # and on every redirect. A loopback server here, so nothing leaves the machine; each
+        # address form must come back empty even with podgen's own check_url skipped.
+        import http.server
+        import logging
+        import threading
+
+        import trafilatura
+
+        class Page(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"<html><body><p>local service</p></body></html>")
+
+            def log_message(self, *args):
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Page)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        port = server.server_address[1]
+        with self.assertLogs("trafilatura", level=logging.WARNING) as logs:
+            for host in ("127.0.0.1", "0.0.0.0", "[::ffff:127.0.0.1]"):
+                with self.subTest(host=host):
+                    self.assertIsNone(trafilatura.fetch_url(f"http://{host}:{port}/"))
+        self.assertTrue(all("non-public address blocked" in line for line in logs.output))
+
     def test_a_public_address_is_allowed(self):
         self.assertTrue(sources.publicly_routable(ip_address("1.1.1.1")))
         self.assertTrue(sources.publicly_routable(ip_address("2606:4700:4700::1111")))
@@ -128,12 +155,12 @@ class Symlinks(unittest.TestCase):
     def test_a_symlinked_source_is_not_read(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            secret = root / "secret.txt"
-            secret.write_text("a private key would be here\n")
+            link_target = root / "secret.txt"
+            link_target.write_text("a private key would be here\n")
             (root / "real.md").write_text("real material\n")
-            (root / "notes.md").symlink_to(secret)
+            (root / "notes.md").symlink_to(link_target)
             self.assertFalse(sources.readable_file(root / "notes.md"))
-            names = [p.name for p in sources.source_files(root)]
+            names = [p.name for p in pipeline.resolve_sources([root])]
         self.assertEqual(names, ["real.md", "secret.txt"])  # the link itself is gone
 
     def test_resolve_sources_skips_a_symlink_in_a_folder(self):

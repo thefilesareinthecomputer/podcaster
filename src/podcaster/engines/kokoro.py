@@ -8,18 +8,18 @@ from __future__ import annotations
 import wave
 from pathlib import Path
 
-from podcaster.engines import ENGINES, mlx_load_model, not_downloaded
+from podcaster.engines import ENGINES, mlx_load_model, not_downloaded, pinned
 from podcaster.guard import release_mlx_cache
 
 _MODEL = None
 _MODEL_ID = None
 
 
-def _model(model_id: str):
+def _model(model_id: str, revision: str | None):
     global _MODEL, _MODEL_ID
-    if _MODEL is None or _MODEL_ID != model_id:
-        _MODEL = mlx_load_model("kokoro")(model_id)
-        _MODEL_ID = model_id
+    if _MODEL is None or _MODEL_ID != (model_id, revision):
+        _MODEL = mlx_load_model("kokoro")(model_id, revision)
+        _MODEL_ID = (model_id, revision)
     return _MODEL
 
 
@@ -29,13 +29,15 @@ def render_turn(
     out_wav: Path,
     sample_rate: int,
     model_id: str | None = None,
+    revision: str | None = None,
     speed: float = 1.0,
     **_: object,
 ) -> Path:
     """Write `text` in `voice` to `out_wav` as 16-bit mono wav at the model's own sample rate."""
     import numpy as np
 
-    model = _model(model_id or ENGINES["kokoro"].default_model)
+    repo = model_id or ENGINES["kokoro"].default_model
+    model = _model(repo, pinned(repo, revision))
     from huggingface_hub.errors import LocalEntryNotFoundError  # after _model: it holds the hub offline first
 
     chunks = []

@@ -12,7 +12,9 @@ from __future__ import annotations
 import argparse
 import contextlib
 import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -28,8 +30,11 @@ from podcaster.script_format import (
     gap_plan,
     metrics,
     outline,
+    outline_errors,
+    outline_weights,
     parse_script,
     section_starts,
+    sections,
     sources_from_meta,
     strip_frontmatter,
     structure_check,
@@ -147,6 +152,23 @@ def load_config(path: Path) -> dict:
                 f"render.{key} = {model_id!r}: only {guard.MODEL_NAMESPACE}* models are pulled; "
                 "changing that is an ask-first decision in AGENTS.md"
             )
+    render_cfg = cfg.setdefault("render", {})
+    lufs = render_cfg.setdefault("loudness_lufs", DEFAULT_LOUDNESS_LUFS)
+    # Integrated loudness in LUFS: podcasts sit near -16, broadcast near -23. Outside -70 to -5
+    # the value is a typo, not a choice, and ffmpeg's loudnorm refuses most of that range anyway.
+    if isinstance(lufs, bool) or not isinstance(lufs, (int, float)) or not -70 <= lufs <= -5:
+        raise ConfigError(f"{path}: [render] loudness_lufs must be a number from -70 to -5 (podcasts use -16), got {lufs!r}")
+    # ffmpeg's -b:a, and part of a command podgen prints for a person or an agent to run, so
+    # only the plain form "<digits>k" is accepted.
+    bitrate = render_cfg.get("mp3_bitrate", "96k")
+    if not isinstance(bitrate, str) or not re.fullmatch(r"\d{2,3}k", bitrate):
+        raise ConfigError(f'{path}: [render] mp3_bitrate must be a rate like "96k" or "128k", got {bitrate!r}')
+    try:
+        # Merged over the defaults here, once, so a bad weight is a config error for every
+        # command and no later step has to find it.
+        cfg["outline"] = outline_weights(cfg)
+    except ValueError as e:
+        raise ConfigError(f"{path}: {e}") from e
     cfg["voices"] = load_voice_pool(root / "voices" / "voices.toml")
     for name, host in cfg.get("hosts", {}).items():
         if "voice" in host:
@@ -169,8 +191,8 @@ def load_config(path: Path) -> dict:
     return cfg
 
 
-def resolve_source_paths(meta: dict, root: Path) -> list[Path]:
-    """The script's `sources` frontmatter as paths this machine can open.
+def resolve_source_paths(meta: dict, root: Path, key: str = "sources") -> list[Path]:
+    """The script's `sources` (or, with `key`, `context`) frontmatter as paths this machine can open.
 
     Three spellings, all valid, because a script does not always stay where it was written:
 
@@ -183,14 +205,14 @@ def resolve_source_paths(meta: dict, root: Path) -> list[Path]:
       even with the source file sitting next to it.
     """
     resolved = []
-    for p in sources_from_meta(meta):
+    for p in sources_from_meta(meta, key):
         p = p.expanduser()
         resolved.append((p if p.is_absolute() else root / p).resolve())
     return resolved
 
 
 def readable_sources(meta: dict, root: Path) -> tuple[list[Path], list[Path]]:
-    """Split a script's sources into the ones this run will open and the ones it refuses.
+    """Split a script's sources and context into the ones this run will open and the ones it refuses.
 
     Sources are confined to the show root or to home, which is where every real source lives
     on these machines. Anything else is named and skipped rather than opened. The confinement
@@ -201,7 +223,7 @@ def readable_sources(meta: dict, root: Path) -> tuple[list[Path], list[Path]]:
     allowed_roots = [root.resolve(), Path.home().resolve()]
     ok: list[Path] = []
     refused: list[Path] = []
-    for p in resolve_source_paths(meta, root):
+    for p in [*resolve_source_paths(meta, root), *resolve_source_paths(meta, root, "context")]:
         (ok if any(p.is_relative_to(a) for a in allowed_roots) else refused).append(p)
     return ok, refused
 
@@ -283,18 +305,13 @@ def parse_vm_stat(text: str) -> int:
         page_size = int(first.split("page size of")[1].split("bytes")[0].strip())
     if page_size is None:
         raise RuntimeError("vm_stat output has no page size in its header line")
-    pages = 0
-    for line in text.splitlines()[1:]:
-        key, _, value = line.partition(":")
-        if key.strip() in VM_STAT_FREE_KEYS:
-            pages += int(value.strip().rstrip("."))
-    return pages * page_size
+    pages = guard.vm_stat_pages(text)
+    return sum(pages.get(key, 0) for key in VM_STAT_FREE_KEYS) * page_size
 
 
 def free_memory_bytes() -> int:
     """Free memory right now, measured with `vm_stat`."""
-    out = subprocess.run([guard.VM_STAT], capture_output=True, text=True, check=True, timeout=guard.SYSTEM_TOOL_TIMEOUT_S)
-    return parse_vm_stat(out.stdout)
+    return parse_vm_stat(guard.run_vm_stat())
 
 
 def estimate_render_bytes(
@@ -437,6 +454,37 @@ def slop_gate(script: Path, words: int, checker: Path = SLOP_CHECK) -> tuple[boo
         lines.append(f"  {f.get('line')}:{f.get('col')} [{f.get('category')}] {f.get('matched')!r} {f.get('message')}")
     ok = not hard and len(cadence) <= cadence_limit
     return ok, "\n".join(lines)
+
+
+DEFAULT_LOUDNESS_LUFS = -16
+
+
+def normalize_loudness(wav: Path, target_lufs: float) -> str | None:
+    """Normalize `wav` in place to `target_lufs` with ffmpeg's loudnorm, at its own sample rate.
+
+    Returns None once normalized, or why it was skipped; a skip leaves the wav at its rendered
+    level, which is still a complete episode.
+    """
+    if shutil.which("ffmpeg") is None:
+        return "skipped: ffmpeg is not on PATH; brew install ffmpeg"
+    with wave.open(str(wav), "rb") as wf:
+        rate = wf.getframerate()
+    out = wav.with_name(f"{wav.stem}.loudnorm.wav")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-loglevel", "error", "-i", str(wav),
+             "-af", f"loudnorm=I={target_lufs:g}:TP=-1.5:LRA=11", "-ar", str(rate), str(out)],
+            check=True,
+            timeout=600,
+        )
+    except subprocess.CalledProcessError as e:
+        out.unlink(missing_ok=True)
+        return f"skipped: ffmpeg loudnorm exited {e.returncode}; the wav is left at its rendered level"
+    except subprocess.TimeoutExpired:
+        out.unlink(missing_ok=True)
+        return "skipped: ffmpeg loudnorm ran past its time limit; the wav is left at its rendered level"
+    os.replace(out, wav)
+    return None
 
 
 def to_mp3(wav: Path, mp3: Path, bitrate: str) -> Path | None:
@@ -585,8 +633,120 @@ class Gated:
     turns: list
     mode_name: str
     sources: list[Path]
+    context: list[Path] = field(default_factory=list)
     results: dict[str, str] = field(default_factory=dict)
     reports: dict[str, list[str]] = field(default_factory=dict)
+    metrics: dict = field(default_factory=dict)
+
+
+def sections_line(planned: list[dict]) -> str:
+    """One stderr line: each planned question's size and its share of the words against its plan."""
+    if not planned:
+        return "sections: no outline"
+    parts = [
+        f"q{i} {s['size']} {s['share']:.0%} of words (planned {s['planned_share']:.0%})"
+        if s["marked"]
+        else f"q{i} {s['size']} not marked"
+        for i, s in enumerate(planned, start=1)
+    ]
+    return "sections: " + "; ".join(parts)
+
+
+@dataclass
+class Grounding:
+    """One grounding gate's outcome: its report, whether it failed or was skipped, and coverage."""
+
+    report: list[str] = field(default_factory=list)
+    failed: bool = False
+    skipped: str | None = None
+    coverage: list[dict] | None = None
+    coverage_reason: str | None = None
+
+
+def grounding_gate(
+    text: str,
+    meta: dict,
+    root: Path,
+    cfg: dict,
+    strategy: str,
+    mode_name: str,
+    sources: list[Path],
+    context: list[Path],
+) -> Grounding | int:
+    """The grounding gate, printing its report to stderr. Returns exit 10 for a strategy not built.
+
+    The mode's strategy decides whether the script's claims are checked at all; the gate never
+    tests a mode name. The sources come from the script's own frontmatter, so a saved script is
+    checked against the same files it was written from. Coverage is measured only where the
+    gate reads the sources, so no mode opens a file it would not open anyway.
+    """
+    result = Grounding()
+    checker = modes.grounding.checker(strategy)
+    # Only paths under the show or home are probed at all, so no mode says whether a path
+    # outside them exists.
+    allowed, refused = readable_sources(meta, root)
+    missing = [s for s in allowed if not s.exists()]
+    if checker is None:
+        result.skipped = f"skipped (mode {mode_name})"
+        result.coverage_reason = f"mode {mode_name} does not read its sources"
+        # A source this mode does not read is worth saying out loud, and nothing more.
+        for source in refused:
+            print(
+                f"sources: {source} is outside the show and home; not opened or checked (mode {mode_name})",
+                file=sys.stderr,
+            )
+        for source in missing:
+            print(f"sources: {source} not found (not needed for mode {mode_name})", file=sys.stderr)
+        return result
+    refusal = None
+    # Only a grounded mode opens these files, so the confinement lives here rather than at
+    # resolution: a mode that never reads a source has no business refusing one.
+    if refused:
+        refusal = (
+            f"grounding gate: mode {mode_name} will not open {refused[0]}; "
+            "a source must sit under the show root or under home"
+        )
+    elif not sources:
+        refusal = f"grounding gate: mode {mode_name} needs sources: in the script's frontmatter and none are listed"
+    elif missing:
+        refusal = (
+            f"grounding gate: mode {mode_name} needs every listed source and context file; "
+            f"{missing[0]} is not there"
+        )
+    else:
+        # Imported here, not at module scope: pipeline.py imports this module, so the
+        # dependency only runs one way at import time.
+        from podcaster import sources as source_readers
+        from podcaster.pipeline import SourceError, build_writer_input
+
+        try:
+            # The same cap the write step used. Without it the gate scores the script against
+            # material the writer never saw, so a claim that happens to appear in the cut-away
+            # part passes: the fail-open direction for a gate.
+            writer_input = build_writer_input(
+                [*sources, *context],
+                max_words=int(cfg.get("sources", {}).get("max_words", source_readers.DEFAULT_MAX_WORDS)),
+            )
+            findings = checker(text, writer_input)
+        except NotImplementedError as e:
+            # A strategy named by a mode but not built: the mode cannot run at all.
+            print(f"grounding gate: {e}", file=sys.stderr)
+            return exits.MODE
+        except (SourceError, OSError) as e:
+            refusal = f"grounding gate: {e}"
+        else:
+            result.coverage = grounding_check.coverage(text, writer_input, {s.name for s in sources})
+            result.report = grounding_check.format_report(findings).splitlines()
+            print("\n".join(result.report), file=sys.stderr)
+            if findings:
+                refusal = "grounding gate failed"
+    if refusal is not None:
+        print(refusal, file=sys.stderr)
+        result.report.append(refusal)
+        result.failed = True
+        if result.coverage is None:
+            result.coverage_reason = refusal
+    return result
 
 
 def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[str, bool]) -> Gated | int:
@@ -628,6 +788,9 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
 
     root = Path(cfg["_root"])
     sources = resolve_source_paths(meta, root)
+    # Background the script was written with: read by the grounding gate beside the sources,
+    # under the same confinement, and left out of coverage, which is about the sources.
+    context = resolve_source_paths(meta, root, "context")
     failed: dict[str, list[str]] = {}
 
     # The structure gate: host balance, turn length, the outline, banned artifacts. Config
@@ -637,6 +800,8 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
     fmt_name = meta.get("format") or cfg.get("episode", {}).get("format")
     hosts_n = int(formats.get(fmt_name, {}).get("hosts", 2)) if formats else 2
     structural = structure_check(turns, questions, dict(cfg.get("gate", {}), hosts=hosts_n))
+    # A size nobody defined has no weight, so the plan it belongs to cannot be divided.
+    structural += outline_errors(text)
     for line in structural:
         print(f"structure gate: {line}", file=sys.stderr)
     failed["structure"] = [f"structure gate: {line}" for line in structural]
@@ -651,83 +816,30 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
     print(rubric_report, file=sys.stderr)
     failed["rubric"] = rubric_report.splitlines() if rubric_findings else []
 
-    # The grounding gate. The mode's strategy decides whether the script's claims are checked
-    # at all; the gate never tests a mode name. The sources come from the script's own
-    # frontmatter, so a saved script is checked against the same files it was written from.
-    grounding_report: list[str] = []
-    grounding_skipped = None
-    grounding_checker = modes.grounding.checker(mode_spec.grounding)
-    missing = [s for s in sources if not s.exists()]
-    if grounding_checker is None:
-        grounding_skipped = f"skipped (mode {mode_name})"
-        # A source this mode does not read is worth saying out loud, and nothing more.
-        for source in missing:
-            print(f"sources: {source} not found (not needed for mode {mode_name})", file=sys.stderr)
-    else:
-        refusal = None
-        # Only a grounded mode opens these files, so the confinement lives here rather than
-        # at resolution: a mode that never reads a source has no business refusing one.
-        _, refused = readable_sources(meta, root)
-        if refused:
-            refusal = (
-                f"grounding gate: mode {mode_name} will not open {refused[0]}; "
-                "a source must sit under the show root or under home"
-            )
-        elif not sources:
-            refusal = (
-                f"grounding gate: mode {mode_name} needs sources: in the script's frontmatter "
-                "and none are listed"
-            )
-        elif missing:
-            refusal = (
-                f"grounding gate: mode {mode_name} needs every listed source; "
-                f"{missing[0]} is not there"
-            )
-        else:
-            # Imported here, not at module scope: pipeline.py imports this module, so the
-            # dependency only runs one way at import time.
-            from podcaster import sources as source_readers
-            from podcaster.pipeline import SourceError, build_writer_input
+    grounding = grounding_gate(text, meta, root, cfg, mode_spec.grounding, mode_name, sources, context)
+    if isinstance(grounding, int):
+        return grounding
+    if grounding.skipped is None:
+        failed["grounding"] = grounding.report if grounding.failed else []
 
-            try:
-                # The same cap the write step used. Without it the gate scores the script
-                # against material the writer never saw, so a claim that happens to appear in
-                # the cut-away part passes: the fail-open direction for a gate.
-                findings = grounding_checker(
-                    text,
-                    build_writer_input(
-                        sources,
-                        max_words=int(
-                            cfg.get("sources", {}).get("max_words", source_readers.DEFAULT_MAX_WORDS)
-                        ),
-                    ),
-                )
-            except NotImplementedError as e:
-                # A strategy named by a mode but not built: the mode cannot run at all.
-                print(f"grounding gate: {e}", file=sys.stderr)
-                return exits.MODE
-            except (SourceError, OSError) as e:
-                refusal = f"grounding gate: {e}"
-            else:
-                grounding_report = grounding_check.format_report(findings).splitlines()
-                print("\n".join(grounding_report), file=sys.stderr)
-                if findings:
-                    refusal = "grounding gate failed"
-        if refusal is not None:
-            print(refusal, file=sys.stderr)
-            grounding_report.append(refusal)
-        failed["grounding"] = grounding_report if refusal is not None else []
-
-    gated = Gated(0, script_bytes, text, meta, turns, mode_name, sources)
+    gated = Gated(0, script_bytes, text, meta, turns, mode_name, sources, context)
+    # Measured, not gated: how the words fell against the plan the outline states.
+    gated.metrics = dict(
+        metrics(turns),
+        sections=sections(text, cfg["outline"]),
+        coverage=grounding.coverage,
+        coverage_reason=grounding.coverage_reason,
+    )
+    print(sections_line(gated.metrics["sections"]), file=sys.stderr)
     gated.reports = {
         "structure": failed["structure"],
         "slop": slop_report,
         "rubric": rubric_report.splitlines(),
-        "grounding": grounding_report,
+        "grounding": grounding.report,
     }
     for gate in GATE_EXITS:
-        if gate == "grounding" and grounding_skipped:
-            gated.results[gate] = grounding_skipped
+        if gate == "grounding" and grounding.skipped:
+            gated.results[gate] = grounding.skipped
         elif not failed.get(gate):
             gated.results[gate] = "passed"
         elif allow.get(gate):
@@ -745,106 +857,55 @@ def host_engines(cfg: dict, engine: str | None) -> dict[str, str]:
     return {s: (engine or h.get("engine") or default) for s, h in cfg["hosts"].items() if s in ("s1", "s2")}
 
 
-def render_args(args: argparse.Namespace) -> int:
-    if args.fixture:
-        args.script = FIXTURE
-
-    for name in ("script", "out", "copy_to"):
-        if getattr(args, name):
-            setattr(args, name, getattr(args, name).expanduser())
-    cfg = open_config(args.config, args.show, "render")
-    if isinstance(cfg, int):
-        return cfg
-
-    # Each distinct engine is loaded once, and every one of them clears the registry's machine
-    # size check before any model is imported.
-    host_engine_names = host_engines(cfg, args.engine)
-    unknown = sorted(set(host_engine_names.values()) - set(engines.ENGINES))
-    if unknown:
-        print(
-            f"bad config: engine {unknown[0]!r} is not one of {', '.join(engines.ENGINES)}",
-            file=sys.stderr,
-        )
-        return exits.BAD_INPUT
+def load_engines(names: list[str]) -> dict[str, object] | int:
+    """Load each engine once, after its machine-size check. Returns exit 13 when one cannot load."""
     loaded: dict[str, object] = {}
     try:
-        for name in dict.fromkeys(host_engine_names.values()):
+        for name in names:
             loaded[name] = engines.load(name)
     except engines.EngineUnavailable as e:
         print(f"engine unavailable: {e}", file=sys.stderr)
         return exits.ENGINE_UNAVAILABLE
-    engine_slug = "+".join(dict.fromkeys(host_engine_names.values()))
+    return loaded
 
-    allow = {
-        "structure": args.allow_structure_fail,
-        "slop": args.allow_slop,
-        "rubric": args.allow_rubric_fail,
-        "grounding": args.allow_ungrounded,
-    }
-    gated = run_gates(args.script, cfg, args.mode, allow)
-    if isinstance(gated, int):
-        return gated
-    if gated.code:
-        return gated.code
-    script_bytes, text, meta, turns = gated.script_bytes, gated.text, gated.meta, gated.turns
-    mode_name, sources = gated.mode_name, gated.sources
 
+def ready_to_render(args: argparse.Namespace, cfg: dict, names: list[str], words: int) -> tuple[str, str] | int:
+    """The memory preflight and the fixture-first gate. Returns (memory report, gate result) or an exit code."""
     # Every engine this render loads is resident at once, so the preflight asks for all of them.
-    fits, memory_report = preflight(
-        [engines.ENGINES[n] for n in dict.fromkeys(host_engine_names.values())], word_count(turns), cfg
-    )
+    fits, memory_report = preflight([engines.ENGINES[n] for n in names], words, cfg)
     print(memory_report, file=sys.stderr)
     if not fits:
         return exits.MEMORY
-
     # Fixture-first is per engine, so a two-engine render needs a marker for each: a proven
     # kokoro must not unlock a first full-length higgs render.
-    marker_dir = FIRST_RENDER_DIR
-    render_engines = list(dict.fromkeys(host_engine_names.values()))
-    proven = {n: first_render_marker(n, marker_dir).exists() for n in render_engines}
-    for name in render_engines:
-        gate_ok, gate_report = fixture_gate(args.script, name, args.first_render_ok, marker_dir)
+    proven = {n: first_render_marker(n, FIRST_RENDER_DIR).exists() for n in names}
+    for name in names:
+        gate_ok, gate_report = fixture_gate(args.script, name, args.first_render_ok, FIRST_RENDER_DIR)
         print(gate_report, file=sys.stderr)
         if not gate_ok:
             return exits.FIRST_RENDER
     if is_fixture(args.script):
-        gate_result = "fixture"
-    elif all(proven.values()):
-        gate_result = "marker"
-    else:
-        gate_result = "bypassed with --first-render-ok"
+        return memory_report, "fixture"
+    if all(proven.values()):
+        return memory_report, "marker"
+    return memory_report, "bypassed with --first-render-ok"
 
-    rcfg = cfg["render"]
-    hosts = cfg["hosts"]
-    # Output name: <dated script stem>-<engine>-<s1 voice>-<s2 voice>-<HHMM>, so re-renders never
-    # overwrite. A voice is an id or a clip path; either way the stem is the name.
-    voices = [loaded[host_engine_names[s]].voice_for(hosts[s]) for s in ("s1", "s2")]
+
+def output_stem(args: argparse.Namespace, engine_slug: str, voices: list[str]) -> str:
+    """<dated script stem>-<engine>-<s1 voice>-<s2 voice>-<HHMM>, so re-renders never overwrite.
+
+    A voice is an id or a clip path; either way the stem is the name.
+    """
     voice_slug = "-".join(Path(v).stem.lower().replace(" ", "").replace("(", "").replace(")", "") for v in voices)
     script_stem = args.script.stem if DATED.match(args.script.stem) else f"{time.strftime('%Y-%m-%d')}-{args.script.stem}"
-    stem = args.name or f"{script_stem}-{engine_slug}-{voice_slug}-{time.strftime('%H%M')}"
-    out_dir = args.out or (Path(cfg["_root"]) / "out")
-    turn_dir = out_dir / f"{stem}-turns"
-    if args.dry_run:
-        plan = {
-            "dry_run": True,
-            "script": str(args.script),
-            "engine": engine_slug,
-            "engines": host_engine_names,
-            "mode": mode_name,
-            "voices": {"s1": voices[0], "s2": voices[1]},
-            "gates": gated.results,
-            "memory_preflight": memory_report,
-            "first_render_gate": gate_result,
-            "turns": len(turns),
-            "words": word_count(turns),
-            "would_write": [str(out_dir / f"{stem}{ext}") for ext in (".wav", ".mp3", ".md", ".json")]
-            + ([str(args.copy_to)] if args.copy_to else []),
-        }
-        print(json.dumps(plan, indent=2))
-        return exits.OK
-    turn_dir.mkdir(parents=True, exist_ok=True)
+    return args.name or f"{script_stem}-{engine_slug}-{voice_slug}-{time.strftime('%H%M')}"
 
-    t0 = time.perf_counter()
+
+def render_turns(
+    turns: list, cfg: dict, host_engine_names: dict[str, str], loaded: dict[str, object], turn_dir: Path
+) -> list[Path] | int:
+    """Render each turn to its own wav in `turn_dir`. Returns the wavs, or exit 13 leaving nothing behind."""
+    rcfg, hosts = cfg["render"], cfg["hosts"]
     turn_wavs: list[Path] = []
     for i, turn in enumerate(turns, start=1):
         speaker_cfg = hosts[turn.speaker.lower()]
@@ -864,6 +925,7 @@ def render_args(args: argparse.Namespace) -> int:
                     speed=speaker_cfg.get("speed", 1.0),
                     rate_wpm=rcfg.get("apple_rate_wpm", 175),
                     model_id=engines.model_id(this_engine_name, cfg),
+                    revision=engines.model_revision(this_engine_name, cfg),
                     speaker=speaker_cfg,
                 )
         except engines.EngineUnavailable as e:
@@ -875,20 +937,188 @@ def render_args(args: argparse.Namespace) -> int:
             return exits.ENGINE_UNAVAILABLE
         turn_wavs.append(wav)
         print(f"  turn {i}/{len(turns)} {turn.speaker} {voice}", file=sys.stderr)
-    render_s = time.perf_counter() - t0
+    return turn_wavs
 
-    final_wav = out_dir / f"{stem}.wav"
+
+@dataclass
+class Finished:
+    """The episode's audio once stitched: the gap plan, its length, the loudness step and the mp3."""
+
+    gaps_ms: list[int]
+    audio_s: float
+    target_lufs: float
+    loudness_note: str | None
+    mp3: Path | None
+    mp3_failed: str | None
+
+
+def finish_audio(turn_wavs: list[Path], final_wav: Path, turns: list, text: str, rcfg: dict) -> Finished:
+    """Stitch the turns with their gaps, level the loudness, then encode the mp3."""
     gaps_cfg = rcfg.get("gaps") or {"default_ms": rcfg.get("gap_ms", 350)}
     plan = gap_plan(turns, section_starts(text), gaps_cfg)
     audio_s = stitch(turn_wavs, final_wav, plan)
-    mp3 = to_mp3(final_wav, final_wav.with_suffix(".mp3"), rcfg["mp3_bitrate"])
+    target_lufs = float(rcfg["loudness_lufs"])
+    loudness_note = normalize_loudness(final_wav, target_lufs)
+    if loudness_note:
+        print(f"loudness: {loudness_note}", file=sys.stderr)
+    mp3_failed = None
+    try:
+        mp3 = to_mp3(final_wav, final_wav.with_suffix(".mp3"), rcfg["mp3_bitrate"])
+    except subprocess.CalledProcessError as e:
+        mp3, mp3_failed = None, f"ffmpeg exited {e.returncode}"
+    except subprocess.TimeoutExpired:
+        mp3, mp3_failed = None, "ffmpeg ran past its time limit"
+    return Finished(plan, audio_s, target_lufs, loudness_note, mp3, mp3_failed)
+
+
+def dry_run_plan(
+    args: argparse.Namespace,
+    gated: Gated,
+    engine_slug: str,
+    host_engine_names: dict[str, str],
+    voices: list[str],
+    memory_report: str,
+    gate_result: str,
+    out_dir: Path,
+    stem: str,
+) -> dict:
+    """What `--dry-run` prints: every check's result and the files a render would write."""
+    turns = gated.turns
+    return {
+        "dry_run": True,
+        "script": str(args.script),
+        "engine": engine_slug,
+        "engines": host_engine_names,
+        "mode": gated.mode_name,
+        "voices": {"s1": voices[0], "s2": voices[1]},
+        "gates": gated.results,
+        "memory_preflight": memory_report,
+        "first_render_gate": gate_result,
+        "turns": len(turns),
+        "words": word_count(turns),
+        "would_write": [str(out_dir / f"{stem}{ext}") for ext in (".wav", ".mp3", ".md", ".json")]
+        + ([str(args.copy_to)] if args.copy_to else []),
+    }
+
+
+def render_log(
+    args: argparse.Namespace,
+    gated: Gated,
+    engine_slug: str,
+    host_engine_names: dict[str, str],
+    voices: list[str],
+    gate_result: str,
+    done: Finished,
+    render_s: float,
+    final_wav: Path,
+    script_copy: Path,
+) -> dict:
+    """The render's JSON log, keys in their published order."""
+    turns = gated.turns
+    deliverable = done.mp3 or final_wav
+    m = gated.metrics
+    return {
+        "script": str(args.script),
+        "episode": gated.meta.get("episode"),
+        "format": gated.meta.get("format"),
+        "engine": engine_slug,
+        "engines": host_engine_names,
+        "mode": gated.mode_name,
+        "voices": {"s1": voices[0], "s2": voices[1]},
+        "structure_gate": gated.results["structure"],
+        "slop_gate": gated.results["slop"],
+        "rubric_gate": gated.results["rubric"],
+        "grounding_gate": gated.results["grounding"],
+        "sources": [str(s) for s in gated.sources],
+        "context": [str(c) for c in gated.context],
+        "first_render_gate": gate_result,
+        "turns": len(turns),
+        "words": word_count(turns),
+        "metrics": m,
+        "gaps_ms": done.gaps_ms,
+        "loudness": {"target_lufs": done.target_lufs, "result": done.loudness_note or "normalized"},
+        "audio_seconds": round(done.audio_s, 1),
+        "render_seconds": round(render_s, 1),
+        "rtf": round(render_s / done.audio_s, 3) if done.audio_s else None,
+        "wav": str(final_wav),
+        "mp3": str(done.mp3) if done.mp3 else None,
+        "script_copy": str(script_copy),
+        "copied_to": str(args.copy_to / deliverable.name) if args.copy_to else None,
+    }
+
+
+def render_args(args: argparse.Namespace) -> int:
+    if args.fixture:
+        args.script = FIXTURE
+
+    for name in ("script", "out", "copy_to"):
+        if getattr(args, name):
+            setattr(args, name, getattr(args, name).expanduser())
+    cfg = open_config(args.config, args.show, "render")
+    if isinstance(cfg, int):
+        return cfg
+
+    host_engine_names = host_engines(cfg, args.engine)
+    # The distinct engines, in host order: each is loaded, preflighted and marked once.
+    render_engines = list(dict.fromkeys(host_engine_names.values()))
+    unknown = sorted(set(host_engine_names.values()) - set(engines.ENGINES))
+    if unknown:
+        print(
+            f"bad config: engine {unknown[0]!r} is not one of {', '.join(engines.ENGINES)}",
+            file=sys.stderr,
+        )
+        return exits.BAD_INPUT
+
+    allow = {
+        "structure": args.allow_structure_fail,
+        "slop": args.allow_slop,
+        "rubric": args.allow_rubric_fail,
+        "grounding": args.allow_ungrounded,
+    }
+    gated = run_gates(args.script, cfg, args.mode, allow)
+    if isinstance(gated, int):
+        return gated
+    if gated.code:
+        return gated.code
+
+    # The gates ran first, so a broken script on the wrong machine reports everything wrong
+    # with the script.
+    loaded = load_engines(render_engines)
+    if isinstance(loaded, int):
+        return loaded
+    engine_slug = "+".join(render_engines)
+    turns = gated.turns
+    ready = ready_to_render(args, cfg, render_engines, word_count(turns))
+    if isinstance(ready, int):
+        return ready
+    memory_report, gate_result = ready
+
+    rcfg = cfg["render"]
+    voices = [loaded[host_engine_names[s]].voice_for(cfg["hosts"][s]) for s in ("s1", "s2")]
+    stem = output_stem(args, engine_slug, voices)
+    out_dir = args.out or (Path(cfg["_root"]) / "out")
+    turn_dir = out_dir / f"{stem}-turns"
+    if args.dry_run:
+        plan = dry_run_plan(args, gated, engine_slug, host_engine_names, voices, memory_report, gate_result, out_dir, stem)
+        print(json.dumps(plan, indent=2))
+        return exits.OK
+    turn_dir.mkdir(parents=True, exist_ok=True)
+
+    t0 = time.perf_counter()
+    turn_wavs = render_turns(turns, cfg, host_engine_names, loaded, turn_dir)
+    if isinstance(turn_wavs, int):
+        return turn_wavs
+    render_s = time.perf_counter() - t0
+
+    final_wav = out_dir / f"{stem}.wav"
+    done = finish_audio(turn_wavs, final_wav, turns, gated.text, rcfg)
     if not args.keep_turns:
         shutil.rmtree(turn_dir, ignore_errors=True)
 
     script_copy = out_dir / f"{stem}.md"
-    script_copy.write_bytes(script_bytes)
+    script_copy.write_bytes(gated.script_bytes)
 
-    deliverable = mp3 or final_wav
+    deliverable = done.mp3 or final_wav
     if args.copy_to:
         args.copy_to.mkdir(parents=True, exist_ok=True)
         shutil.copy2(deliverable, args.copy_to / deliverable.name)
@@ -896,45 +1126,28 @@ def render_args(args: argparse.Namespace) -> int:
 
     # These engines have now finished a render on this machine, so full-length scripts are allowed on them.
     for name in render_engines:
-        marker = first_render_marker(name, marker_dir)
+        marker = first_render_marker(name, FIRST_RENDER_DIR)
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(f"{time.strftime('%Y-%m-%d')} {args.script}\n")
 
-    m = metrics(turns)
+    m = gated.metrics
     print(
         f"metrics: distinct2 {m['distinct_2']:.2f}, mattr {m['mattr_50']:.2f}, "
         f"turn words mean {m['turn_words_mean']:.0f} max {m['turn_words_max']}, "
         f"questions {m['question_share']:.0%}, S1 share {m['turn_share'].get('S1', 0):.0%}",
         file=sys.stderr,
     )
-    log = {
-        "script": str(args.script),
-        "episode": meta.get("episode"),
-        "format": meta.get("format"),
-        "engine": engine_slug,
-        "engines": host_engine_names,
-        "mode": mode_name,
-        "voices": {"s1": voices[0], "s2": voices[1]},
-        "structure_gate": gated.results["structure"],
-        "slop_gate": gated.results["slop"],
-        "rubric_gate": gated.results["rubric"],
-        "grounding_gate": gated.results["grounding"],
-        "sources": [str(s) for s in sources],
-        "first_render_gate": gate_result,
-        "turns": len(turns),
-        "words": word_count(turns),
-        "metrics": m,
-        "gaps_ms": plan,
-        "audio_seconds": round(audio_s, 1),
-        "render_seconds": round(render_s, 1),
-        "rtf": round(render_s / audio_s, 3) if audio_s else None,
-        "wav": str(final_wav),
-        "mp3": str(mp3) if mp3 else None,
-        "script_copy": str(script_copy),
-        "copied_to": str(args.copy_to / deliverable.name) if args.copy_to else None,
-    }
+    log = render_log(args, gated, engine_slug, host_engine_names, voices, gate_result, done, render_s, final_wav, script_copy)
     (out_dir / f"{stem}.json").write_text(json.dumps(log, indent=2) + "\n")
     print(json.dumps(log, indent=2))
+    if done.mp3_failed:
+        print(
+            f"mp3 failed: {done.mp3_failed}; the wav is kept at {final_wav}. Encode it with: "
+            f"ffmpeg -i {shlex.quote(str(final_wav))} -b:a {shlex.quote(rcfg['mp3_bitrate'])} "
+            f"{shlex.quote(str(final_wav.with_suffix('.mp3')))}",
+            file=sys.stderr,
+        )
+        return exits.MP3_FAILED
     return 0
 
 
@@ -953,8 +1166,11 @@ CHECK_EXAMPLES = """examples:
   podgen check --fixture
 
 stdout: one line per gate, `<gate> <result>` (passed, failed, or skipped with the reason),
-or with --json one object with `ok`, `exit_code` and a `gates` map of {result, report}.
-Gate reports also go to stderr.
+or with --json one object with `ok`, `exit_code`, the `sources` and `context` the script names,
+a `gates` map of {result, report} and the script's `metrics`: `sections` (each planned
+question's words against its plan), `longest_statement_run`, and `coverage` of each source
+where the mode's grounding reads them.
+Gate reports and one `sections:` line also go to stderr.
 """
 
 
@@ -991,6 +1207,9 @@ def check_main(argv: list[str] | None = None) -> int:
                     "mode": gated.mode_name,
                     "format": gated.meta.get("format"),
                     "words": word_count(gated.turns),
+                    "sources": [str(s) for s in gated.sources],
+                    "context": [str(c) for c in gated.context],
+                    "metrics": gated.metrics,
                     "ok": gated.code == 0,
                     "exit_code": gated.code,
                     "gates": {g: {"result": gated.results[g], "report": gated.reports[g]} for g in GATE_EXITS},
