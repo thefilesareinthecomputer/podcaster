@@ -13,6 +13,10 @@ the release PR into `main` turns that heading into the version.
   words and turns spoken under its inline `# q` mark, its share of the script, its planned share
   and whether it was marked. `check --json` gains a `metrics` object (the render log's measures,
   now with `sections`), and plain `check` prints a `sections:` line to stderr. Logged, not gated.
+- `metrics` gains `longest_statement_run`, the longest run of turns with no question, and, where
+  the mode's grounding gate reads the sources (digest today), `coverage`: per source its
+  checkable facts, how many the script speaks, and the share. Elsewhere `coverage` is null and
+  `coverage_reason` says why. Logged, not gated.
 - `docs/research/` added: a study of how six reference projects build a podcast script, with
   what podcaster adopts, defers and declines.
 

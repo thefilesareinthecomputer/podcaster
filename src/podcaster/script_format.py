@@ -124,6 +124,10 @@ def metrics(turns: list[Turn]) -> dict:
     """Reference-free script measures for the render log. Logged, not gated, until there is a corpus to calibrate on."""
     tokens = _tokens(turns)
     words = [len(t.text.split()) for t in turns]
+    run = longest = 0
+    for t in turns:
+        run = 0 if t.text.rstrip().endswith("?") else run + 1
+        longest = max(longest, run)
     return {
         "distinct_2": round(distinct_n(tokens, 2, 100), 3),
         "mattr_50": round(mattr(tokens, 50), 3),
@@ -131,6 +135,7 @@ def metrics(turns: list[Turn]) -> dict:
         "turn_words_max": max(words) if words else 0,
         "question_share": round(sum(t.text.rstrip().endswith("?") for t in turns) / len(turns), 3) if turns else 0.0,
         "turn_share": {s: round(sum(t.speaker == s for t in turns) / len(turns), 3) for s in SPEAKERS if turns},
+        "longest_statement_run": longest,
     }
 
 

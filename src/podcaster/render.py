@@ -681,10 +681,15 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
     # frontmatter, so a saved script is checked against the same files it was written from.
     grounding_report: list[str] = []
     grounding_skipped = None
+    # Coverage is measured only where the gate reads the sources, so no mode opens a file it
+    # would not open anyway; otherwise it is None and the reason says why.
+    coverage = None
+    coverage_reason = None
     grounding_checker = modes.grounding.checker(mode_spec.grounding)
     missing = [s for s in sources if not s.exists()]
     if grounding_checker is None:
         grounding_skipped = f"skipped (mode {mode_name})"
+        coverage_reason = f"mode {mode_name} does not read its sources"
         # A source this mode does not read is worth saying out loud, and nothing more.
         for source in missing:
             print(f"sources: {source} not found (not needed for mode {mode_name})", file=sys.stderr)
@@ -718,15 +723,11 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
                 # The same cap the write step used. Without it the gate scores the script
                 # against material the writer never saw, so a claim that happens to appear in
                 # the cut-away part passes: the fail-open direction for a gate.
-                findings = grounding_checker(
-                    text,
-                    build_writer_input(
-                        sources,
-                        max_words=int(
-                            cfg.get("sources", {}).get("max_words", source_readers.DEFAULT_MAX_WORDS)
-                        ),
-                    ),
+                writer_input = build_writer_input(
+                    sources,
+                    max_words=int(cfg.get("sources", {}).get("max_words", source_readers.DEFAULT_MAX_WORDS)),
                 )
+                findings = grounding_checker(text, writer_input)
             except NotImplementedError as e:
                 # A strategy named by a mode but not built: the mode cannot run at all.
                 print(f"grounding gate: {e}", file=sys.stderr)
@@ -734,6 +735,7 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
             except (SourceError, OSError) as e:
                 refusal = f"grounding gate: {e}"
             else:
+                coverage = grounding_check.coverage(text, writer_input)
                 grounding_report = grounding_check.format_report(findings).splitlines()
                 print("\n".join(grounding_report), file=sys.stderr)
                 if findings:
@@ -741,11 +743,18 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
         if refusal is not None:
             print(refusal, file=sys.stderr)
             grounding_report.append(refusal)
+            if coverage is None:
+                coverage_reason = refusal
         failed["grounding"] = grounding_report if refusal is not None else []
 
     gated = Gated(0, script_bytes, text, meta, turns, mode_name, sources)
     # Measured, not gated: how the words fell against the plan the outline states.
-    gated.metrics = dict(metrics(turns), sections=sections(text, cfg["outline"]))
+    gated.metrics = dict(
+        metrics(turns),
+        sections=sections(text, cfg["outline"]),
+        coverage=coverage,
+        coverage_reason=coverage_reason,
+    )
     print(sections_line(gated.metrics["sections"]), file=sys.stderr)
     gated.reports = {
         "structure": failed["structure"],
@@ -983,7 +992,8 @@ CHECK_EXAMPLES = """examples:
 
 stdout: one line per gate, `<gate> <result>` (passed, failed, or skipped with the reason),
 or with --json one object with `ok`, `exit_code`, a `gates` map of {result, report} and
-the script's `metrics`, including `sections`, each planned question's words against its plan.
+the script's `metrics`: `sections`, each planned question's words against its plan,
+`longest_statement_run`, and `coverage` of each source where the mode's grounding reads them.
 Gate reports and one `sections:` line also go to stderr.
 """
 

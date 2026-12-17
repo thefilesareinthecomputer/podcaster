@@ -15,7 +15,11 @@ class Metrics(unittest.TestCase):
     def test_metrics_shape_and_known_values(self):
         turns = [Turn("S1", "Why does it hold?"), Turn("S2", "Because the record says so."), Turn("S1", "Then it holds.")]
         m = metrics(turns)
-        self.assertEqual(set(m), {"distinct_2", "mattr_50", "turn_words_mean", "turn_words_max", "question_share", "turn_share"})
+        self.assertEqual(
+            set(m),
+            {"distinct_2", "mattr_50", "turn_words_mean", "turn_words_max", "question_share", "turn_share", "longest_statement_run"},
+        )
+        self.assertEqual(m["longest_statement_run"], 2)
         self.assertEqual(m["turn_words_max"], 5)
         self.assertAlmostEqual(m["turn_words_mean"], 4.0)
         self.assertAlmostEqual(m["question_share"], 1 / 3, places=3)

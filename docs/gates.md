@@ -35,6 +35,7 @@ repeats it above a turn to the next such line, against its planned share (its we
 plan's). `share` is a fraction of the whole script's words, so turns before the first mark count
 for no question. `podgen check` prints one `sections:` line to stderr; `--json` and the render
 log carry the full list as `metrics.sections`, with `marked: false` for a question never repeated.
+`metrics.longest_statement_run` is the longest run of turns with no question (a turn ending `?`).
 
 Failures print with turn numbers.
 
@@ -91,6 +92,13 @@ It cannot catch a real fact that has been mischaracterized:
 a source saying "80 percent" and a script saying "nearly all" passes.
 
 A grounded mode with no `sources:` line, or one naming a missing file, also exits 7.
+
+Measured, not gated: where this gate reads the sources, `metrics.coverage` in `check --json` and
+the render log lists per source its checkable facts (the same numbers, acronyms and names the gate
+extracts), how many the spoken turns use, and the share (null for a source with no facts). Comment
+lines are not spoken, so a fact only in the spine or outline does not count. A mode that skips the
+gate, or a gate that could not read a source, reports `coverage` as null and `coverage_reason`
+says why; no mode opens a source to measure it.
 
 ## Memory preflight
 

@@ -2,6 +2,7 @@
 source where the mode's grounding gate reads the sources, null with the reason where it does not."""
 
 import json
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -70,12 +71,14 @@ class CheckCommand(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.out = {}
-        cases = {
-            "digest": GROUNDED.format(mode="digest", sources=SOURCE),
-            "briefing": GROUNDED.format(mode="briefing", sources=SOURCE),
-            "missing": GROUNDED.format(mode="digest", sources=SOURCE + ".gone"),
-        }
         with support.show_at() as scripts:
+            # A grounded mode opens only sources under the show or under home.
+            source = str(Path(shutil.copy(support.SOURCE, scripts.parent / "in" / support.SOURCE.name)).resolve())
+            cases = {
+                "digest": GROUNDED.format(mode="digest", sources=source),
+                "briefing": GROUNDED.format(mode="briefing", sources=source),
+                "missing": GROUNDED.format(mode="digest", sources=source + ".gone"),
+            }
             scripts.mkdir(parents=True, exist_ok=True)
             for name, text in cases.items():
                 script = scripts / f"2026-01-01-{name}.md"
