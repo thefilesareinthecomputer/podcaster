@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 
 from podcaster import engines, exits, guard, modes, paths, render, sources, writers
-from podcaster.script_format import ScriptError, outline_weights, parse_script, strip_frontmatter
+from podcaster.script_format import QUESTION_SEPARATOR, ScriptError, outline_weights, parse_script, strip_frontmatter
 
 SOURCE_SUFFIXES = sources.EXTENSIONS  # .md .txt .pdf .html .htm .url
 
@@ -585,9 +585,6 @@ def main(argv: list[str] | None = None, prog: str = "podgen run") -> int:
         if given:
             ap.error(f"{', '.join(given)} only apply to a render; podgen write never renders. Use podgen run or podgen render")
     return run_args(args)
-
-
-QUESTION_SEPARATOR = " | "
 
 
 def outline_questions(questions_file: Path | None, questions: list[str]) -> list[str]:

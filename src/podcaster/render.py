@@ -31,6 +31,7 @@ from podcaster.script_format import (
     metrics,
     outline,
     outline_errors,
+    questions_errors,
     outline_weights,
     parse_script,
     section_starts,
@@ -831,6 +832,8 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
     structural = structure_check(turns, questions, dict(cfg.get("gate", {}), hosts=hosts_n))
     # A size nobody defined has no weight, so the plan it belongs to cannot be divided.
     structural += outline_errors(text)
+    # A script written from the user's own questions keeps them as its outline.
+    structural += questions_errors(text)
     for line in structural:
         print(f"structure gate: {line}", file=sys.stderr)
     failed["structure"] = [f"structure gate: {line}" for line in structural]
