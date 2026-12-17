@@ -318,32 +318,28 @@ def episode_budget(cfg: dict, mode: modes.Mode, fmt: dict | None, scale: float, 
 
 
 def write_instruction(
-    date: str,
-    episode: str,
     target: Path,
     source_files: list[Path],
+    context: list[Path],
     cfg: dict,
     mode: modes.Mode,
-    fmt: dict | None = None,
-    scale: float = 1.0,
-    focus: str = "",
-    writer_input: str | None = None,
-    context: list[Path] = (),
+    fmt: dict,
+    scale: float,
+    focus: str,
+    writer_input: str,
+    counted: int,
+    words: int,
+    frontmatter: str,
 ) -> str:
     """The mode, brief, target, budget, frontmatter and source paths, then the writer input.
 
-    The brief is the resolved mode's own file, not cfg["writer"]["brief"], and the word budget
-    comes from the mode's length strategy, which is told how many words the combined writer
-    input holds; `scale` is --length applied on top of whatever that strategy produced, so
-    there is one budget calculation with two inputs rather than two that disagree. The source
-    text is built by build_writer_input, whose marker format is the contract; the frontmatter
-    block is printed so the writer copies it verbatim and render.py
-    can resolve the mode and the sources from the saved script alone.
+    The caller computes the budget once, from the mode's length strategy told how many words of
+    source the writer input holds (`counted`), with `scale`, --length, on top; the same number
+    goes in the frontmatter, the brief and the JSON result. The brief is the resolved mode's
+    own file, the source text is build_writer_input's (whose marker format is the contract),
+    and the frontmatter block is printed so the writer copies it verbatim and render.py can
+    resolve the mode and the sources from the saved script alone.
     """
-    if writer_input is None:
-        writer_input = build_writer_input([*source_files, *context])
-    counted = source_words(writer_input, context)
-    words = episode_budget(cfg, mode, fmt, scale, counted)
     scaled = "" if scale == 1.0 else f", scaled by {scale}"
     lines = [
         "script missing: write it now, then rerun this command.",
@@ -355,11 +351,10 @@ def write_instruction(
         "frontmatter: the script opens with exactly this block, then the spine line and the turns.",
         # The same block a registry writer's script gets, so a hand-written script and a
         # generated one are indistinguishable to the render.
-        script_frontmatter(date, episode, mode.spec.name, source_files, words, fmt["name"] if fmt else "", context),
+        frontmatter,
         f"words: is the budget; replace it with the finished script's own count before saving.",
     ]
-    if fmt is not None:
-        lines += ["", episode_brief(cfg, fmt, focus, words, context)]
+    lines += ["", episode_brief(cfg, fmt, focus, words, context)]
     lines += ["", "sources:"]
     lines += [f"  {s}" for s in source_files]
     if context:
@@ -589,16 +584,14 @@ def run_args(args: argparse.Namespace) -> int:
         print(f"mode unavailable: {e}", file=sys.stderr)
         return exits.MODE
 
-    try:
-        source_files = resolve_sources(args.source, recursive=args.recursive)
-    except SourceError as e:
-        print(f"no source: {e}", file=sys.stderr)
-        return exits.NO_SOURCE
-    try:
-        context_files = resolve_sources(args.context, recursive=args.recursive) if args.context else []
-    except SourceError as e:
-        print(f"no context: {e}", file=sys.stderr)
-        return exits.NO_SOURCE
+    resolved: dict[str, list[Path]] = {}
+    for label, given in (("source", args.source), ("context", args.context)):
+        try:
+            resolved[label] = resolve_sources(given, recursive=args.recursive) if given else []
+        except SourceError as e:
+            print(f"no {label}: {e}", file=sys.stderr)
+            return exits.NO_SOURCE
+    source_files, context_files = resolved["source"], resolved["context"]
     both = {f.resolve() for f in source_files} & {f.resolve() for f in context_files}
     if both:
         first = next(f for f in source_files if f.resolve() in both)
@@ -631,21 +624,24 @@ def run_args(args: argparse.Namespace) -> int:
         try:
             # Context goes after the sources, so a cap cuts background before the subject.
             writer_input = build_writer_input([*source_files, *context_files], fetch, max_words)
-            budget = episode_budget(
-                cfg, mode, fmt, LENGTH_SCALE[args.length], source_words(writer_input, context_files)
+            counted = source_words(writer_input, context_files)
+            budget = episode_budget(cfg, mode, fmt, LENGTH_SCALE[args.length], counted)
+            frontmatter = script_frontmatter(
+                args.date, episode, mode.spec.name, source_files, budget, fmt["name"], context_files
             )
             instruction = write_instruction(
-                args.date,
-                episode,
                 target,
                 source_files,
+                context_files,
                 cfg,
                 mode,
                 fmt,
                 LENGTH_SCALE[args.length],
                 args.focus,
                 writer_input,
-                context_files,
+                counted,
+                budget,
+                frontmatter,
             )
         except SourceError as e:
             print(f"no source: {e}", file=sys.stderr)
@@ -663,9 +659,7 @@ def run_args(args: argparse.Namespace) -> int:
             writer=writer_name,
             budget_words=budget,
             brief=str(mode.brief),
-            frontmatter=script_frontmatter(
-                args.date, episode, mode.spec.name, source_files, budget, fmt["name"], context_files
-            ),
+            frontmatter=frontmatter,
             instruction=instruction,
         )
 
@@ -709,9 +703,8 @@ def run_args(args: argparse.Namespace) -> int:
             return missing(exits.WRITER_FAILED)
         if code:
             return code
-        head = script_frontmatter(args.date, episode, mode.spec.name, source_files, budget, fmt["name"], context_files)
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(f"{head}\n{text.lstrip()}", encoding="utf-8")
+        target.write_text(f"{frontmatter}\n{text.lstrip()}", encoding="utf-8")
         try:
             parse_script(target.read_text(encoding="utf-8"))
         except ScriptError as e:
