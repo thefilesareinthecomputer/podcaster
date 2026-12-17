@@ -30,13 +30,6 @@ Settings live in `[gate]` in `config.toml`.
 - An outline line may carry a size: `# q(short):`, `# q(medium):` or `# q(long):`.
   Any other size fails, because a size with no weight cannot take a share of the budget.
 
-Measured, not gated: each planned question's words and turns, counted from the `# q` line that
-repeats it above a turn to the next such line, against its planned share (its weight over the
-plan's). `share` is a fraction of the whole script's words, so turns before the first mark count
-for no question. `podgen check` prints one `sections:` line to stderr; `--json` and the render
-log carry the full list as `metrics.sections`, with `marked: false` for a question never repeated.
-`metrics.longest_statement_run` is the longest run of turns with no question (a turn ending `?`).
-
 Failures print with turn numbers.
 
 ## Slop
@@ -94,7 +87,18 @@ a source saying "80 percent" and a script saying "nearly all" passes.
 
 A grounded mode with no `sources:` line, or one naming a missing file, also exits 7.
 
-Measured, not gated: where this gate reads the sources, `metrics.coverage` in `check --json` and
+## Measures
+
+These are logged in `podgen check --json` and the render log under `metrics`, and fail nothing.
+They are recorded until there are episodes to set thresholds from.
+
+- **`sections`**: each planned question's words and turns, counted from the `# q` line that
+repeats it above a turn to the next such line, against its planned share (its weight over the
+plan's). `share` is a fraction of the whole script's words, so turns before the first mark count
+for no question. `podgen check` prints one `sections:` line to stderr; `--json` and the render
+log carry the full list as `metrics.sections`, with `marked: false` for a question never repeated.
+`metrics.longest_statement_run` is the longest run of turns with no question (a turn ending `?`).
+- **`coverage`**: where the grounding gate reads the sources, `metrics.coverage` in `check --json` and
 the render log lists per source its checkable facts (the same numbers, acronyms and names the gate
 extracts), how many the spoken turns use, and the share (null for a source with no facts). Comment
 lines are not spoken, so a fact only in the spine or outline does not count. A mode that skips the

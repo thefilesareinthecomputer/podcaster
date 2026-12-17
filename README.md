@@ -170,7 +170,7 @@ To make a different podcast, edit a show's prompts, voices and config. The code 
 An AI agent working in another repository can make an episode from its own notes:
 
 1. `podgen write --show <show> --source <notes> --episode <name> --json` exits 5 and prints one JSON object: the target `script` path, `budget_words`, the `frontmatter` and the full `instruction`.
-2. The agent writes the script to that path. `podgen check --show <show> --script <path> --json` reports every gate at once, with the exit code of the first that failed.
+2. The agent writes the script to that path. `podgen check --show <show> --script <path> --json` reports every gate at once, with the exit code of the first that failed, and the script's `metrics`: words per planned section, the longest run without a question, and per-source coverage.
 3. `podgen run --show <show> --source <notes> --episode <name>` exits 0 when it renders, and prints the JSON log, with the audio and script paths, to stdout. `--copy-to <folder>` also copies the mp3 and its script into the agent's own folder.
 
 For a sandboxed run:

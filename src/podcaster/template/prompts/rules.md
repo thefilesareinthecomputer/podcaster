@@ -1,6 +1,6 @@
 # Rules for writing an episode
 
-These rules apply to both hosts and to any writer, human, in-session or local model. The material is every file under `in/`; nothing outside it is in the sources. Each host also has a persona file; read both.
+These rules apply to both hosts and to any writer, human, in-session or local model. The material is every file under `in/`; nothing outside it is in the sources. Background named with `--context` is marked like a source but is not the subject: use it to explain the sources, and take the spine, the questions and the scenes from the sources. Each host also has a persona file; read both.
 
 The failure these rules exist to prevent: a script that is accurate, fully cited, and dead. Every turn proved something, the hosts believed nothing, nothing was at stake until minute thirty, and there was not one laugh in forty minutes. Careful was the wrong target. Two published findings say why: scripts written by a model score higher than real podcasts on lexical polish and lower on information density, so polish is a tell of the machine rather than a mark of quality (PodEval, 2025); and a pipeline where profiled hosts actually interact before the script is written beats a single model writing the dialogue straight (PodAgent, ACL 2025). Write the interaction, not the summary.
 
