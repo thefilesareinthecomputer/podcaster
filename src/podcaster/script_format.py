@@ -221,6 +221,58 @@ def planned_outline(text: str) -> list[Question]:
     return plan
 
 
+def sections(text: str, weights: Mapping[str, float]) -> list[dict]:
+    """Per planned question: its size, planned share, and the words and turns spoken under its mark.
+
+    A question's first `# q` line is the plan; a later line for the same question, or any `# q`
+    line after the first turn, marks the turn below it as where that section opens, and every
+    turn up to the next mark is counted to it. Turns before the first mark, or under a question
+    with no planned size, count for no question. `share` is words over the whole script's words
+    and `planned_share` the question's weight over the plan's, so the two compare as proportions.
+    """
+    plan = planned_outline(text)
+    total_weight = sum(weights[q.size] for q in plan)
+    spoken = {question_key(q.text): [0, 0] for q in plan}
+    _, body, _ = strip_frontmatter(text)
+    seen: set[str] = set()
+    marked: set[str] = set()
+    current = None
+    started = False
+    total_words = 0
+    for raw in body.splitlines():
+        line = raw.strip()
+        mark, turn = OUTLINE.match(line), TAG.match(line)
+        if mark:
+            key = question_key(mark.group("question").strip())
+            if key in seen or started:
+                current = key
+                marked.add(key)
+            seen.add(key)
+        elif turn:
+            started = True
+            words = len(turn.group(2).split())
+            total_words += words
+            if current in spoken:
+                spoken[current][0] += words
+                spoken[current][1] += 1
+    out = []
+    for q in plan:
+        key = question_key(q.text)
+        words, turns = spoken[key]
+        out.append(
+            {
+                "question": q.text,
+                "size": q.size,
+                "planned_share": round(weights[q.size] / total_weight, 3),
+                "words": words,
+                "turns": turns,
+                "share": round(words / total_words, 3) if total_words else 0.0,
+                "marked": key in marked,
+            }
+        )
+    return out
+
+
 def outline_errors(text: str) -> list[str]:
     """One line per `# q(...)` whose size is not short, medium or long. Empty means none."""
     _, body, offset = strip_frontmatter(text)

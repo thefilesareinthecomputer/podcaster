@@ -30,6 +30,12 @@ Settings live in `[gate]` in `config.toml`.
 - An outline line may carry a size: `# q(short):`, `# q(medium):` or `# q(long):`.
   Any other size fails, because a size with no weight cannot take a share of the budget.
 
+Measured, not gated: each planned question's words and turns, counted from the `# q` line that
+repeats it above a turn to the next such line, against its planned share (its weight over the
+plan's). `share` is a fraction of the whole script's words, so turns before the first mark count
+for no question. `podgen check` prints one `sections:` line to stderr; `--json` and the render
+log carry the full list as `metrics.sections`, with `marked: false` for a question never repeated.
+
 Failures print with turn numbers.
 
 ## Slop

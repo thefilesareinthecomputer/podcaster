@@ -32,6 +32,7 @@ from podcaster.script_format import (
     outline_weights,
     parse_script,
     section_starts,
+    sections,
     sources_from_meta,
     strip_frontmatter,
     structure_check,
@@ -595,6 +596,20 @@ class Gated:
     sources: list[Path]
     results: dict[str, str] = field(default_factory=dict)
     reports: dict[str, list[str]] = field(default_factory=dict)
+    metrics: dict = field(default_factory=dict)
+
+
+def sections_line(planned: list[dict]) -> str:
+    """One stderr line: each planned question's size and its share of the words against its plan."""
+    if not planned:
+        return "sections: no outline"
+    parts = [
+        f"q{i} {s['size']} {s['share']:.0%} of words (planned {s['planned_share']:.0%})"
+        if s["marked"]
+        else f"q{i} {s['size']} not marked"
+        for i, s in enumerate(planned, start=1)
+    ]
+    return "sections: " + "; ".join(parts)
 
 
 def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[str, bool]) -> Gated | int:
@@ -729,6 +744,9 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
         failed["grounding"] = grounding_report if refusal is not None else []
 
     gated = Gated(0, script_bytes, text, meta, turns, mode_name, sources)
+    # Measured, not gated: how the words fell against the plan the outline states.
+    gated.metrics = dict(metrics(turns), sections=sections(text, cfg["outline"]))
+    print(sections_line(gated.metrics["sections"]), file=sys.stderr)
     gated.reports = {
         "structure": failed["structure"],
         "slop": slop_report,
@@ -911,7 +929,7 @@ def render_args(args: argparse.Namespace) -> int:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(f"{time.strftime('%Y-%m-%d')} {args.script}\n")
 
-    m = metrics(turns)
+    m = gated.metrics
     print(
         f"metrics: distinct2 {m['distinct_2']:.2f}, mattr {m['mattr_50']:.2f}, "
         f"turn words mean {m['turn_words_mean']:.0f} max {m['turn_words_max']}, "
@@ -964,8 +982,9 @@ CHECK_EXAMPLES = """examples:
   podgen check --fixture
 
 stdout: one line per gate, `<gate> <result>` (passed, failed, or skipped with the reason),
-or with --json one object with `ok`, `exit_code` and a `gates` map of {result, report}.
-Gate reports also go to stderr.
+or with --json one object with `ok`, `exit_code`, a `gates` map of {result, report} and
+the script's `metrics`, including `sections`, each planned question's words against its plan.
+Gate reports and one `sections:` line also go to stderr.
 """
 
 
@@ -1002,6 +1021,7 @@ def check_main(argv: list[str] | None = None) -> int:
                     "mode": gated.mode_name,
                     "format": gated.meta.get("format"),
                     "words": word_count(gated.turns),
+                    "metrics": gated.metrics,
                     "ok": gated.code == 0,
                     "exit_code": gated.code,
                     "gates": {g: {"result": gated.results[g], "report": gated.reports[g]} for g in GATE_EXITS},

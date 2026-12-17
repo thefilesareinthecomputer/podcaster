@@ -9,6 +9,10 @@ the release PR into `main` turns that heading into the version.
   `# q: ...` as medium. The brief tells the writer how the word budget divides between them, by
   the weights in a show's new `[outline]` table (1, 2 and 3 unless set). A size other than those
   three fails the structure gate.
+- `podgen check` and the render log measure the script against that plan: per question, the
+  words and turns spoken under its inline `# q` mark, its share of the script, its planned share
+  and whether it was marked. `check --json` gains a `metrics` object (the render log's measures,
+  now with `sections`), and plain `check` prints a `sections:` line to stderr. Logged, not gated.
 - `docs/research/` added: a study of how six reference projects build a podcast script, with
   what podcaster adopts, defers and declines.
 

@@ -397,7 +397,7 @@ class RenderLog(RenderCase):
         self.assertEqual(len(log["gaps_ms"]), log["turns"] - 1)
         self.assertEqual(
             set(log["metrics"]),
-            {"distinct_2", "mattr_50", "turn_words_mean", "turn_words_max", "question_share", "turn_share"},
+            {"distinct_2", "mattr_50", "turn_words_mean", "turn_words_max", "question_share", "turn_share", "sections"},
         )
 
     def test_every_gate_result_is_recorded(self):
