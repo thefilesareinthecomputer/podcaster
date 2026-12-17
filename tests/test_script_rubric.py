@@ -1,6 +1,9 @@
+import tempfile
 import unittest
+from pathlib import Path
 
-from podcaster import paths
+import support
+from podcaster import exits, paths, render
 from podcaster.script_rubric import Finding, check, check_address, check_turn_length, format_report, turns_with_lines
 
 FIXTURE = str(paths.FIXTURE)
@@ -29,6 +32,10 @@ LONG_TURN = (
     "in the office opened, so the town argued for two budget cycles about a retired "
     "schoolteacher and her graduated cylinder while the wired instrument quietly reported nothing."
 )
+
+
+# The pronouns a show that calls its listener "he" sets in [rubric] listener_pronouns.
+HE = ("he", "him", "his")
 
 
 def build(turns, spine=True):
@@ -108,34 +115,45 @@ class Address(unittest.TestCase):
     )
 
     def test_mid_sentence_switch_is_flagged_with_its_line(self):
-        findings = [f for f in check(build([self.MID_SENTENCE])) if f.axis == "address"]
+        findings = [f for f in check(build([self.MID_SENTENCE]), listener_pronouns=HE) if f.axis == "address"]
         self.assertEqual(len(findings), 1)
         self.assertEqual(findings[0].line, FIRST_TURN_LINE)
         self.assertIn("You said the gauge was wrong and he never checked it.", findings[0].message)
 
     def test_switch_at_a_turn_boundary_is_not_flagged(self):
-        self.assertEqual([f for f in check(build([self.YOU_TURN, self.HE_TURN])) if f.axis == "address"], [])
+        self.assertEqual([f for f in check(build([self.YOU_TURN, self.HE_TURN]), listener_pronouns=HE) if f.axis == "address"], [])
 
     def test_two_modes_in_one_turn_at_sentence_boundaries_is_not_flagged(self):
         text = build([f"{self.YOU_TURN} {self.HE_TURN}"])
-        self.assertEqual([f for f in check(text, {"turn_length": 0.0}) if f.axis == "address"], [])
+        self.assertEqual([f for f in check(text, {"turn_length": 0.0}, listener_pronouns=HE) if f.axis == "address"], [])
 
     def test_you_to_the_co_host_without_he_is_not_flagged(self):
-        self.assertEqual([f for f in check(build([self.CO_HOST_YOU])) if f.axis == "address"], [])
+        self.assertEqual([f for f in check(build([self.CO_HOST_YOU]), listener_pronouns=HE) if f.axis == "address"], [])
 
     def test_she_and_they_do_not_trip_the_heuristic(self):
         turn = (
             "You can see it in her monthly totals. She matched the state model within a tenth "
             "of an inch, and they filed her sheet without so much as a phone call about it."
         )
-        self.assertEqual(check_address(turns_with_lines(build([turn]))), [])
+        self.assertEqual(check_address(turns_with_lines(build([turn])), HE), [])
 
     def test_his_inside_a_longer_word_is_not_a_pronoun(self):
         turn = (
             "You would think this history settles it, but the whisper in the budget meeting was "
             "that the volunteer sheet is a hobby and the wired sensor is an instrument of record."
         )
-        self.assertEqual(check_address(turns_with_lines(build([turn]))), [])
+        self.assertEqual(check_address(turns_with_lines(build([turn])), HE), [])
+
+    def test_no_listener_pronouns_checks_nothing(self):
+        self.assertEqual([f for f in check(build([self.MID_SENTENCE])) if f.axis == "address"], [])
+
+    def test_the_configured_pronouns_are_the_ones_read(self):
+        turn = (
+            "The record is plain enough. You said the gauge was wrong and she never checked it. "
+            "The county filed that reading as fact and nobody walked out to the fence post."
+        )
+        self.assertEqual(len(check_address(turns_with_lines(build([turn])), ("she", "her"))), 1)
+        self.assertEqual(check_address(turns_with_lines(build([turn])), HE), [])
 
 
 class Weights(unittest.TestCase):
@@ -146,8 +164,8 @@ class Weights(unittest.TestCase):
 
     def test_zero_weight_skips_address(self):
         text = build([Address.MID_SENTENCE])
-        self.assertTrue([f for f in check(text) if f.axis == "address"])
-        self.assertEqual(check(text, {"address": 0.0}), [])
+        self.assertTrue([f for f in check(text, listener_pronouns=HE) if f.axis == "address"])
+        self.assertEqual(check(text, {"address": 0.0}, listener_pronouns=HE), [])
 
     def test_zero_weight_skips_spine(self):
         text = build([CLEAN_A, CLEAN_B], spine=False)
@@ -161,7 +179,7 @@ class Weights(unittest.TestCase):
 
 class CleanScripts(unittest.TestCase):
     def test_clean_synthetic_script_has_no_findings(self):
-        self.assertEqual(check(build([CLEAN_A, CLEAN_B, Address.YOU_TURN, Address.HE_TURN])), [])
+        self.assertEqual(check(build([CLEAN_A, CLEAN_B, Address.YOU_TURN, Address.HE_TURN]), listener_pronouns=HE), [])
 
     def test_repo_fixture_passes_every_axis(self):
         with open(FIXTURE, encoding="utf-8") as fh:
@@ -176,7 +194,7 @@ class Reporting(unittest.TestCase):
         )
 
     def test_report_counts_each_axis_and_lists_every_finding(self):
-        findings = check(build([SHORT_TURN, Address.MID_SENTENCE], spine=False))
+        findings = check(build([SHORT_TURN, Address.MID_SENTENCE], spine=False), listener_pronouns=HE)
         report = format_report(findings).splitlines()
         self.assertEqual(len(report), 4)
         self.assertEqual(report[0], "rubric: 3 finding(s); spine 1, turn_length 1, address 1")
@@ -188,6 +206,55 @@ class Reporting(unittest.TestCase):
 
     def test_report_of_no_findings_is_the_header_alone(self):
         self.assertEqual(format_report([]), "rubric: 0 finding(s); spine 0, turn_length 0, address 0")
+
+    def test_a_skipped_address_axis_is_said_in_the_report(self):
+        report = format_report([], address_skipped=True).splitlines()
+        self.assertEqual(report[1], "  address: skipped; [rubric] listener_pronouns in config.toml is empty, so no sentence is checked")
+
+
+MID_SENTENCE_SCRIPT = build(
+    [
+        CLEAN_A,
+        "The record is plain enough. You said the gauge was wrong and he never checked it. "
+        "The county filed that reading as fact and nobody walked out to the fence post.",
+    ]
+)
+
+
+class ListenerPronounsInConfig(unittest.TestCase):
+    """[rubric] listener_pronouns reaches the rubric gate through podgen check."""
+
+    def _check(self, setting: str | None, script: str = MID_SENTENCE_SCRIPT, json_out: bool = False):
+        with support.show_at() as scripts, tempfile.TemporaryDirectory() as d:
+            cfg = scripts.parent / "config.toml"
+            text = cfg.read_text(encoding="utf-8")
+            self.assertIn("listener_pronouns = []", text)
+            if setting is not None:
+                cfg.write_text(text.replace("listener_pronouns = []", f"listener_pronouns = {setting}"), encoding="utf-8")
+            path = Path(d) / "2026-09-19-rubric-test.md"
+            path.write_text(script, encoding="utf-8")
+            argv = ["--script", str(path), "--show", str(scripts.parent)] + (["--json"] if json_out else [])
+            return support.run_main(render.check_main, argv)
+
+    def test_the_template_leaves_it_empty_and_the_report_says_so(self):
+        import json
+
+        code, out, err = self._check(None, json_out=True)
+        self.assertEqual(code, 0, err)
+        report = json.loads(out)["gates"]["rubric"]["report"]
+        self.assertTrue(any("address: skipped" in line for line in report), report)
+
+    def test_a_set_list_fails_a_mid_sentence_switch(self):
+        code, _, err = self._check('["he", "him", "his"]')
+        self.assertEqual(code, exits.RUBRIC, err)
+        self.assertIn("[address] address switches mid-sentence: you with he", err)
+
+    def test_a_value_that_is_not_a_list_of_words_is_a_config_error(self):
+        for bad in ('"he"', "[1]", '["he him"]'):
+            with self.subTest(bad=bad):
+                code, _, err = self._check(bad)
+                self.assertEqual(code, exits.BAD_INPUT, err)
+                self.assertIn("[rubric] listener_pronouns", err)
 
 
 class LineNumbers(unittest.TestCase):
