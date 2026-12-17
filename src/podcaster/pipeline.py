@@ -212,7 +212,7 @@ def writer_prompt_paths(cfg: dict) -> list[tuple[str, str]]:
     return [(label, wcfg[key]) for label, key in (("rules:", "rules"), ("[S1]:", "s1"), ("[S2]:", "s2")) if wcfg.get(key)]
 
 
-def episode_brief(cfg: dict, fmt: dict, focus: str, words: int, context: list[Path] = ()) -> str:
+def episode_brief(cfg: dict, fmt: dict, focus: str, words: int, context: list[Path] = (), questions: list[str] = ()) -> str:
     """The shared episode brief: budget, format, structure, focus and the voices.
 
     Built here rather than in a writer, because every writer gets the same text. `manual`
@@ -232,12 +232,13 @@ def episode_brief(cfg: dict, fmt: dict, focus: str, words: int, context: list[Pa
         hosts_voices=voices,
         outline_weights=outline_weights(cfg),
         context=[c.name for c in context],
+        questions=list(questions),
     )
     return writers.brief(wcfg, words)
 
 
 def build_brief(
-    cfg: dict, mode: modes.Mode, fmt: dict, focus: str, words: int, context: list[Path] = ()
+    cfg: dict, mode: modes.Mode, fmt: dict, focus: str, words: int, context: list[Path] = (), questions: list[str] = ()
 ) -> writers.Brief:
     """Read every prompt part off disk and hand them to the writer as text.
 
@@ -256,7 +257,7 @@ def build_brief(
         mode_brief=mode.brief.read_text(encoding="utf-8"),
         rules=Path(rules_path).read_text(encoding="utf-8") if rules_path and Path(rules_path).is_file() else "",
         personas=personas,
-        episode=episode_brief(cfg, fmt, focus, words, context),
+        episode=episode_brief(cfg, fmt, focus, words, context, questions),
     )
 
 
@@ -268,6 +269,7 @@ def script_frontmatter(
     words: int,
     fmt: str = "",
     context: list[Path] = (),
+    questions: list[str] = (),
 ) -> str:
     """The block a saved script opens with, so render.py can gate it with no live handoff.
 
@@ -290,6 +292,9 @@ def script_frontmatter(
     ]
     if context:
         lines.append(f"context: {', '.join(portable_source_path(c) for c in context)}")
+    if questions:
+        # The structure gate holds the script's outline to these.
+        lines.append(f"questions: {QUESTION_SEPARATOR.join(questions)}")
     lines += [
         f"words: {words}",
         "---",
@@ -336,6 +341,7 @@ def write_instruction(
     counted: int,
     words: int,
     frontmatter: str,
+    questions: list[str] = (),
 ) -> str:
     """The mode, brief, target, budget, frontmatter and source paths, then the writer input.
 
@@ -363,7 +369,7 @@ def write_instruction(
         frontmatter,
         f"words: is the budget; replace it with the finished script's own count before saving.",
     ]
-    lines += ["", episode_brief(cfg, fmt, focus, words, context)]
+    lines += ["", episode_brief(cfg, fmt, focus, words, context, questions)]
     lines += ["", "sources:"]
     lines += [f"  {s}" for s in source_files]
     if context:
@@ -393,6 +399,7 @@ WRITE_EXAMPLES = """examples:
   podgen write --source ~/notes/project --episode A        # the brief; exit 5 until the script exists
   podgen write --source ~/notes/project --episode A --json # the same as one JSON object on stdout
   podgen write --source ~/notes/project --context ~/notes/background --episode A   # background, not the subject
+  podgen write --source ~/notes/book.pdf --question "What does it argue?" --question "Where is it weakest?"   # your outline
 
 stdout: the script's path once it exists, or with --json one object (script, exists,
 budget_words, frontmatter, instruction, ...). The brief goes to stderr. Only `--fetch`
@@ -494,6 +501,20 @@ def build_parser(prog: str = "podgen run") -> argparse.ArgumentParser:
     ap.add_argument("--length", default="default", choices=sorted(LENGTH_SCALE), help="scale the word budget: short 0.5, default 1.0, long 1.6")
     ap.add_argument("--focus", default="", help="one instruction for this episode only, e.g. what to dwell on or the listener's level")
     ap.add_argument(
+        "--question",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="one of your own questions for the episode; repeat it for each. Together they are the outline, in "
+        "the order given, and the structure gate holds the script to them",
+    )
+    ap.add_argument(
+        "--questions",
+        type=Path,
+        metavar="FILE",
+        help="a file of your questions, one per non-blank line, read before any --question",
+    )
+    ap.add_argument(
         "--writer",
         default=None,
         choices=list(writers.WRITERS),
@@ -555,11 +576,39 @@ def main(argv: list[str] | None = None, prog: str = "podgen run") -> int:
     the render), so --help, a usage error and the manual write step never touch it."""
     ap = build_parser(prog)
     args = ap.parse_args(argv)
+    try:
+        args.outline = outline_questions(args.questions, args.question)
+    except ValueError as e:
+        ap.error(str(e))
     if prog.endswith("write"):
         given = ["--" + f.replace("_", "-") for f in RENDER_ONLY if getattr(args, f)]
         if given:
             ap.error(f"{', '.join(given)} only apply to a render; podgen write never renders. Use podgen run or podgen render")
     return run_args(args)
+
+
+QUESTION_SEPARATOR = " | "
+
+
+def outline_questions(questions_file: Path | None, questions: list[str]) -> list[str]:
+    """The user's questions, the file's lines first, then each --question. Raises ValueError naming the problem.
+
+    They are recorded in the frontmatter joined by " | ", so a question may not hold a bar.
+    """
+    found = []
+    if questions_file is not None:
+        try:
+            lines = questions_file.expanduser().read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError) as e:
+            raise ValueError(f"--questions: cannot read {questions_file}: {e}; pass a text file with one question per line") from e
+        found = [line.strip() for line in lines if line.strip()]
+        if not found:
+            raise ValueError(f"--questions: {questions_file} holds no questions; write one per line")
+    found += [q.strip() for q in questions if q.strip()]
+    for q in found:
+        if "|" in q:
+            raise ValueError(f"a question may not contain '|', which separates them in the script's frontmatter: {q!r}")
+    return found
 
 
 def locked(step: str, fn, *fn_args):
@@ -624,6 +673,7 @@ def run_args(args: argparse.Namespace) -> int:
         "format": fmt["name"],
         "sources": [str(s) for s in source_files],
         "context": [str(c) for c in context_files],
+        "questions": args.outline,
     }
     script, version = latest_script(args.date, episode, scripts_dir)
     if script is None or args.new_version:
@@ -636,7 +686,7 @@ def run_args(args: argparse.Namespace) -> int:
             counted = source_words(writer_input, context_files)
             budget = episode_budget(cfg, mode, fmt, LENGTH_SCALE[args.length], counted)
             frontmatter = script_frontmatter(
-                args.date, episode, mode.spec.name, source_files, budget, fmt["name"], context_files
+                args.date, episode, mode.spec.name, source_files, budget, fmt["name"], context_files, args.outline
             )
             instruction = write_instruction(
                 target,
@@ -651,6 +701,7 @@ def run_args(args: argparse.Namespace) -> int:
                 counted,
                 budget,
                 frontmatter,
+                args.outline,
             )
         except SourceError as e:
             print(f"no source: {e}", file=sys.stderr)
@@ -694,7 +745,7 @@ def run_args(args: argparse.Namespace) -> int:
 
         def write_script() -> str:
             return writer.write(
-                build_brief(cfg, mode, fmt, args.focus, budget, context_files),
+                build_brief(cfg, mode, fmt, args.focus, budget, context_files, args.outline),
                 writer_input,
                 budget,
                 model_id=cfg.get("writer", {}).get(f"{writer_name}_model"),

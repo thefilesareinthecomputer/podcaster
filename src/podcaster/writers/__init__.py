@@ -123,7 +123,16 @@ def brief(cfg: dict, word_budget: int) -> str:
         )
     if cfg.get("hosts_voices"):
         lines.append("Voices, so the words fit the mouth: " + "; ".join(f"{tag} {desc}" for tag, desc in cfg["hosts_voices"].items()))
-    lines.append("After the `# spine:` line, write three to five `# q:` lines, one sub-question each, in the order the episode answers them.")
+    if cfg.get("questions"):
+        # The listener's own questions are the outline; the structure gate holds the script to them.
+        lines.append(
+            "The outline is these questions, in this order. After the `# spine:` line, write each one as a `# q:` line, "
+            "word for word but without a final question mark (the slop linter reads a comment ending in one as a "
+            "heading), and add, drop or reword none:"
+        )
+        lines += [f"  {i}. {q}" for i, q in enumerate(cfg["questions"], start=1)]
+    else:
+        lines.append("After the `# spine:` line, write three to five `# q:` lines, one sub-question each, in the order the episode answers them.")
     weights = cfg.get("outline_weights") or DEFAULT_WEIGHTS
     lines.append(
         "A question may carry a size: `# q(short):` or `# q(long):`; a plain `# q:` is medium. The budget divides "
