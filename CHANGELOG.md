@@ -5,6 +5,28 @@ the release PR into `main` turns that heading into the version.
 
 ## Unreleased
 
+- An outline question can carry a size: `# q(short): ...` or `# q(long): ...`, with a plain
+  `# q: ...` as medium. The brief tells the writer how the word budget divides between them, by
+  the weights in a show's new `[outline]` table (1, 2 and 3 unless set). A size other than those
+  three fails the structure gate.
+- `podgen check` and the render log measure the script against that plan: per question, the
+  words and turns spoken under its inline `# q` mark, its share of the script, its planned share
+  and whether it was marked. `check --json` gains a `metrics` object (the render log's measures,
+  now with `sections`), and plain `check` prints a `sections:` line to stderr. Logged, not gated.
+- `metrics` gains `longest_statement_run`, the longest run of turns with no question, and, where
+  the mode's grounding gate reads the sources (digest today), `coverage`: per source its
+  checkable facts, how many the script speaks, and the share. Elsewhere `coverage` is null and
+  `coverage_reason` says why. Logged, not gated.
+- `podgen write` and `podgen run` take `--context PATH...` for background material. It is read
+  and marked like a source after the sources, the brief names it as background the episode is
+  not about, a scaled budget counts only the sources, the script records it as `context:`, and
+  the grounding gate reads it beside the sources (under the same confinement). A file given as
+  both a source and context is refused with exit 4.
+- Release steps (README, Development): after a release `develop` moves to the next patch's dev
+  version (`uv version --bump patch --bump dev`); the release's size is chosen in its release PR.
+- `docs/research/` added: a study of how six reference projects build a podcast script, with
+  what podcaster adopts, defers and declines.
+
 ## v0.5.0 - 2026-12-12
 
 - `develop` is now the default branch; `main` takes changes only by a release PR from it.

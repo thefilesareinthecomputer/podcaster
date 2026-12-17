@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import math
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -65,13 +67,13 @@ def parse_script(text: str) -> list[Turn]:
     return turns
 
 
-def sources_from_meta(meta: dict[str, str]) -> list[Path]:
-    """The script's `sources` frontmatter value as paths, in the order the writer input used.
+def sources_from_meta(meta: dict[str, str], key: str = "sources") -> list[Path]:
+    """The script's `sources` (or `context`) frontmatter value as paths, in the order the writer input used.
 
     The value is a comma-separated list, written absolute by pipeline.py. An absent or
     empty key gives an empty list. Whether each path still exists is the caller's gate.
     """
-    raw = meta.get("sources", "")
+    raw = meta.get(key, "")
     return [Path(part.strip()) for part in raw.split(",") if part.strip()]
 
 
@@ -79,7 +81,13 @@ def word_count(turns: list[Turn]) -> int:
     return sum(len(t.text.split()) for t in turns)
 
 
-OUTLINE = re.compile(r"^#\s*q:\s*(.+)$")
+# An outline line: `# q: the question`, or sized, `# q(long): the question`. The size group
+# takes whatever sits in the parentheses, so a size nobody defined is still read as an outline
+# line and reported by outline_errors, rather than passing as an ordinary comment.
+OUTLINE = re.compile(r"^#\s*q(?:\((?P<size>[^)]*)\))?:\s*(?P<question>.+)$")
+SIZES = ("short", "medium", "long")
+DEFAULT_SIZE = "medium"
+DEFAULT_WEIGHTS: Mapping[str, float] = {"short": 1, "medium": 2, "long": 3}
 
 
 WORD = re.compile(r"[a-z0-9']+")
@@ -116,6 +124,10 @@ def metrics(turns: list[Turn]) -> dict:
     """Reference-free script measures for the render log. Logged, not gated, until there is a corpus to calibrate on."""
     tokens = _tokens(turns)
     words = [len(t.text.split()) for t in turns]
+    run = longest = 0
+    for t in turns:
+        run = 0 if t.text.rstrip().endswith("?") else run + 1
+        longest = max(longest, run)
     return {
         "distinct_2": round(distinct_n(tokens, 2, 100), 3),
         "mattr_50": round(mattr(tokens, 50), 3),
@@ -123,6 +135,7 @@ def metrics(turns: list[Turn]) -> dict:
         "turn_words_max": max(words) if words else 0,
         "question_share": round(sum(t.text.rstrip().endswith("?") for t in turns) / len(turns), 3) if turns else 0.0,
         "turn_share": {s: round(sum(t.speaker == s for t in turns) / len(turns), 3) for s in SPEAKERS if turns},
+        "longest_statement_run": longest,
     }
 
 
@@ -166,7 +179,159 @@ def gap_plan(turns: list[Turn], starts: set[int], gaps: dict) -> list[int]:
 def outline(text: str) -> list[str]:
     """The `# q:` comment lines, in order: the sub-questions the episode answers."""
     _, body, _ = strip_frontmatter(text)
-    return [m.group(1).strip() for m in (OUTLINE.match(ln.strip()) for ln in body.splitlines()) if m]
+    return [m.group("question").strip() for m in (OUTLINE.match(ln.strip()) for ln in body.splitlines()) if m]
+
+
+@dataclass(frozen=True)
+class Question:
+    """One planned outline question and the size its line carried."""
+
+    text: str
+    size: str = DEFAULT_SIZE
+
+
+def _size(m: re.Match) -> str:
+    """The size an outline line carries, lowercased; a plain `# q:` is the default size."""
+    raw = m.group("size")
+    return DEFAULT_SIZE if raw is None else raw.strip().lower()
+
+
+def question_key(question: str) -> str:
+    """How two outline lines are recognized as the same question: case and spacing ignored."""
+    return " ".join(question.lower().split())
+
+
+def planned_outline(text: str) -> list[Question]:
+    """The episode's plan: each distinct `# q` question in the order it first appears.
+
+    A script states its outline after the spine and repeats each line above the turn that opens
+    its section, so the same question appears twice. The first appearance is the plan, and its
+    size stands. A line whose size is not one of SIZES is left out here and reported by
+    outline_errors, so no caller divides a budget by a size that has no weight.
+    """
+    _, body, _ = strip_frontmatter(text)
+    seen: set[str] = set()
+    plan: list[Question] = []
+    for raw in body.splitlines():
+        m = OUTLINE.match(raw.strip())
+        if not m:
+            continue
+        question = m.group("question").strip()
+        key = question_key(question)
+        if key in seen:
+            continue
+        seen.add(key)
+        if _size(m) in SIZES:
+            plan.append(Question(question, _size(m)))
+    return plan
+
+
+def sections(text: str, weights: Mapping[str, float]) -> list[dict]:
+    """Per planned question: its size, planned share, and the words and turns spoken under its mark.
+
+    A question's first `# q` line is the plan; a later line for the same question, or any `# q`
+    line after the first turn, marks the turn below it as where that section opens, and every
+    turn up to the next mark is counted to it. Turns before the first mark, or under a question
+    with no planned size, count for no question. `share` is words over the whole script's words
+    and `planned_share` the question's weight over the plan's, so the two compare as proportions.
+    """
+    plan = planned_outline(text)
+    total_weight = sum(weights[q.size] for q in plan)
+    spoken = {question_key(q.text): [0, 0] for q in plan}
+    _, body, _ = strip_frontmatter(text)
+    seen: set[str] = set()
+    marked: set[str] = set()
+    current = None
+    started = False
+    total_words = 0
+    for raw in body.splitlines():
+        line = raw.strip()
+        mark, turn = OUTLINE.match(line), TAG.match(line)
+        if mark:
+            key = question_key(mark.group("question").strip())
+            if key in seen or started:
+                current = key
+                marked.add(key)
+            seen.add(key)
+        elif turn:
+            started = True
+            words = len(turn.group(2).split())
+            total_words += words
+            if current in spoken:
+                spoken[current][0] += words
+                spoken[current][1] += 1
+    out = []
+    for q in plan:
+        key = question_key(q.text)
+        words, turns = spoken[key]
+        out.append(
+            {
+                "question": q.text,
+                "size": q.size,
+                "planned_share": round(weights[q.size] / total_weight, 3),
+                "words": words,
+                "turns": turns,
+                "share": round(words / total_words, 3) if total_words else 0.0,
+                "marked": key in marked,
+            }
+        )
+    return out
+
+
+def outline_errors(text: str) -> list[str]:
+    """One line per `# q(...)` whose size is not short, medium or long. Empty means none."""
+    _, body, offset = strip_frontmatter(text)
+    errors: list[str] = []
+    for i, raw in enumerate(body.splitlines(), start=offset + 1):
+        m = OUTLINE.match(raw.strip())
+        if m and _size(m) not in SIZES:
+            errors.append(
+                f"line {i}: unknown outline size {m.group('size').strip()!r}; "
+                "write `# q(short):`, `# q(medium):` or `# q(long):`, or a plain `# q:` for medium"
+            )
+    return errors
+
+
+def outline_weights(cfg: dict) -> dict[str, float]:
+    """The `[outline]` table merged over the defaults: how much budget each size is worth.
+
+    Raises ValueError naming the key for a weight that is not a positive, finite number, a key
+    that is not a size, or an `outline` that is not a table, since each would divide the budget
+    wrongly without saying so.
+    """
+    table = cfg.get("outline", {})
+    if not isinstance(table, dict):
+        raise ValueError(f"[outline] must be a table of sizes ({', '.join(SIZES)}), got {table!r}")
+    for key in table:
+        if key not in SIZES:
+            raise ValueError(f"[outline] {key} is not a size; the keys are {', '.join(SIZES)}")
+    weights = dict(DEFAULT_WEIGHTS)
+    for key, value in table.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+            raise ValueError(f"[outline] {key} must be a positive number, got {value!r}")
+        weights[key] = value
+    return weights
+
+
+def section_budgets(sizes: list[str], total_words: int, weights: Mapping[str, float] | None = None) -> list[int]:
+    """Divide `total_words` between questions of the given sizes, in proportion to their weights.
+
+    Whole words that add up to exactly `total_words`: each share is rounded down and the words
+    left over go to the questions with the largest remainders, earliest first on a tie.
+    """
+    weights = DEFAULT_WEIGHTS if weights is None else weights
+    for size in sizes:
+        if size not in weights:
+            raise ValueError(f"unknown outline size {size!r}; the sizes are {', '.join(SIZES)}")
+    if not sizes:
+        return []
+    total_weight = sum(weights[s] for s in sizes)
+    exact = [total_words * weights[s] / total_weight for s in sizes]
+    budgets = [int(x) for x in exact]
+    by_remainder = sorted(range(len(sizes)), key=lambda i: (budgets[i] - exact[i], i))
+    for i in by_remainder[: total_words - sum(budgets)]:
+        budgets[i] += 1
+    return budgets
 
 
 def structure_check(turns: list[Turn], questions: list[str], gate: dict) -> list[str]:

@@ -28,6 +28,7 @@ from typing import Mapping
 
 from podcaster.engines import machine_memory_gb
 from podcaster.guard import HEADROOM_GB, require_free_memory
+from podcaster.script_format import DEFAULT_WEIGHTS
 
 
 class WriterUnavailable(RuntimeError):
@@ -96,7 +97,10 @@ WRITERS: dict[str, WriterSpec] = {
 
 
 def brief(cfg: dict, word_budget: int) -> str:
-    """The episode brief shared by every writer: budget, structure, focus, and the outline requirement."""
+    """The episode brief shared by every writer: budget, structure, focus, and the outline requirement.
+
+    `outline_weights` is the show's `[outline]` table already merged over the defaults; the
+    pipeline resolves it, so a writer is never the one to find a bad weight."""
     lines = [f"Budget: about {word_budget} spoken words."]
     if cfg.get("format"):
         lines.append(f"Format: {cfg['format']}, {cfg.get('hosts', 2)} host(s). Put `format: {cfg['format']}` in the frontmatter.")
@@ -108,9 +112,19 @@ def brief(cfg: dict, word_budget: int) -> str:
         lines += [f"  {i}. {s}" for i, s in enumerate(structure, start=1)]
     if cfg.get("focus"):
         lines.append(f"Focus for this episode: {cfg['focus']}")
+    if cfg.get("context"):
+        lines.append(
+            f"Background only: {', '.join(cfg['context'])}. The episode is not about it; use it to explain the "
+            "sources, and take the spine and every question from the sources."
+        )
     if cfg.get("hosts_voices"):
         lines.append("Voices, so the words fit the mouth: " + "; ".join(f"{tag} {desc}" for tag, desc in cfg["hosts_voices"].items()))
     lines.append("After the `# spine:` line, write three to five `# q:` lines, one sub-question each, in the order the episode answers them.")
+    weights = cfg.get("outline_weights") or DEFAULT_WEIGHTS
+    lines.append(
+        "A question may carry a size: `# q(short):` or `# q(long):`; a plain `# q:` is medium. The budget divides "
+        f"between the questions by weight, short to medium to long as {weights['short']:g} to {weights['medium']:g} to {weights['long']:g}."
+    )
     return "\n".join(lines)
 
 

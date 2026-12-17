@@ -407,6 +407,43 @@ def any_source(script_text: str, writer_input: str) -> list[Finding]:
     return sorted(findings, key=lambda f: f.line)
 
 
+def split_sources(writer_input: str) -> list[tuple[str, str]]:
+    """The writer input as (basename, text) per `<<< source: <basename> >>>` block, in order."""
+    blocks: list[tuple[str, list[str]]] = []
+    for line in writer_input.splitlines():
+        stripped = line.strip()
+        if stripped.startswith(SOURCE_MARKER_PREFIX):
+            blocks.append((stripped[len(SOURCE_MARKER_PREFIX) :].removesuffix(">>>").strip(), []))
+        elif blocks:
+            blocks[-1][1].append(line)
+    return [(name, "\n".join(lines)) for name, lines in blocks]
+
+
+def coverage(script_text: str, writer_input: str, only: set[str] | None = None) -> list[dict]:
+    """Per source: its checkable facts, how many the script's turns speak, and the share.
+
+    The same facts and the same matching the grounding gate uses, run the other way: from each
+    source's facts to the spoken turns. Comment lines are not spoken, so a fact only in the
+    spine or the outline does not count. A source with no facts has no share (None). `only`
+    keeps the blocks with those basenames, so background read beside the sources is not scored.
+
+    Raises `ScriptError` when the script text is not a valid script.
+    """
+    from podcaster.script_format import parse_script
+
+    spoken = "\n".join(t.text for t in parse_script(script_text))
+    spoken_facts = extract_facts(spoken)
+    spoken_text = normalize(spoken)
+    out = []
+    for name, text in split_sources(writer_input):
+        if only is not None and name not in only:
+            continue
+        facts = extract_facts(text)
+        used = sum(_matched(f, spoken_facts, spoken_text) for f in facts)
+        out.append({"source": name, "facts": len(facts), "used": used, "share": round(used / len(facts), 3) if facts else None})
+    return out
+
+
 def _matched(fact: str, source_facts: set[str], source_text: str) -> bool:
     """A fact matches the source's own facts, or appears as a whole word in its text."""
     if fact in source_facts:

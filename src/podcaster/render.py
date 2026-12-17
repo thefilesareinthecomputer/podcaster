@@ -28,8 +28,11 @@ from podcaster.script_format import (
     gap_plan,
     metrics,
     outline,
+    outline_errors,
+    outline_weights,
     parse_script,
     section_starts,
+    sections,
     sources_from_meta,
     strip_frontmatter,
     structure_check,
@@ -147,6 +150,12 @@ def load_config(path: Path) -> dict:
                 f"render.{key} = {model_id!r}: only {guard.MODEL_NAMESPACE}* models are pulled; "
                 "changing that is an ask-first decision in AGENTS.md"
             )
+    try:
+        # Merged over the defaults here, once, so a bad weight is a config error for every
+        # command and no later step has to find it.
+        cfg["outline"] = outline_weights(cfg)
+    except ValueError as e:
+        raise ConfigError(f"{path}: {e}") from e
     cfg["voices"] = load_voice_pool(root / "voices" / "voices.toml")
     for name, host in cfg.get("hosts", {}).items():
         if "voice" in host:
@@ -169,8 +178,8 @@ def load_config(path: Path) -> dict:
     return cfg
 
 
-def resolve_source_paths(meta: dict, root: Path) -> list[Path]:
-    """The script's `sources` frontmatter as paths this machine can open.
+def resolve_source_paths(meta: dict, root: Path, key: str = "sources") -> list[Path]:
+    """The script's `sources` (or, with `key`, `context`) frontmatter as paths this machine can open.
 
     Three spellings, all valid, because a script does not always stay where it was written:
 
@@ -183,14 +192,14 @@ def resolve_source_paths(meta: dict, root: Path) -> list[Path]:
       even with the source file sitting next to it.
     """
     resolved = []
-    for p in sources_from_meta(meta):
+    for p in sources_from_meta(meta, key):
         p = p.expanduser()
         resolved.append((p if p.is_absolute() else root / p).resolve())
     return resolved
 
 
 def readable_sources(meta: dict, root: Path) -> tuple[list[Path], list[Path]]:
-    """Split a script's sources into the ones this run will open and the ones it refuses.
+    """Split a script's sources and context into the ones this run will open and the ones it refuses.
 
     Sources are confined to the show root or to home, which is where every real source lives
     on these machines. Anything else is named and skipped rather than opened. The confinement
@@ -201,7 +210,7 @@ def readable_sources(meta: dict, root: Path) -> tuple[list[Path], list[Path]]:
     allowed_roots = [root.resolve(), Path.home().resolve()]
     ok: list[Path] = []
     refused: list[Path] = []
-    for p in resolve_source_paths(meta, root):
+    for p in [*resolve_source_paths(meta, root), *resolve_source_paths(meta, root, "context")]:
         (ok if any(p.is_relative_to(a) for a in allowed_roots) else refused).append(p)
     return ok, refused
 
@@ -587,6 +596,20 @@ class Gated:
     sources: list[Path]
     results: dict[str, str] = field(default_factory=dict)
     reports: dict[str, list[str]] = field(default_factory=dict)
+    metrics: dict = field(default_factory=dict)
+
+
+def sections_line(planned: list[dict]) -> str:
+    """One stderr line: each planned question's size and its share of the words against its plan."""
+    if not planned:
+        return "sections: no outline"
+    parts = [
+        f"q{i} {s['size']} {s['share']:.0%} of words (planned {s['planned_share']:.0%})"
+        if s["marked"]
+        else f"q{i} {s['size']} not marked"
+        for i, s in enumerate(planned, start=1)
+    ]
+    return "sections: " + "; ".join(parts)
 
 
 def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[str, bool]) -> Gated | int:
@@ -628,6 +651,9 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
 
     root = Path(cfg["_root"])
     sources = resolve_source_paths(meta, root)
+    # Background the script was written with: read by the grounding gate beside the sources,
+    # under the same confinement, and left out of coverage, which is about the sources.
+    context = resolve_source_paths(meta, root, "context")
     failed: dict[str, list[str]] = {}
 
     # The structure gate: host balance, turn length, the outline, banned artifacts. Config
@@ -637,6 +663,8 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
     fmt_name = meta.get("format") or cfg.get("episode", {}).get("format")
     hosts_n = int(formats.get(fmt_name, {}).get("hosts", 2)) if formats else 2
     structural = structure_check(turns, questions, dict(cfg.get("gate", {}), hosts=hosts_n))
+    # A size nobody defined has no weight, so the plan it belongs to cannot be divided.
+    structural += outline_errors(text)
     for line in structural:
         print(f"structure gate: {line}", file=sys.stderr)
     failed["structure"] = [f"structure gate: {line}" for line in structural]
@@ -656,10 +684,15 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
     # frontmatter, so a saved script is checked against the same files it was written from.
     grounding_report: list[str] = []
     grounding_skipped = None
+    # Coverage is measured only where the gate reads the sources, so no mode opens a file it
+    # would not open anyway; otherwise it is None and the reason says why.
+    coverage = None
+    coverage_reason = None
     grounding_checker = modes.grounding.checker(mode_spec.grounding)
-    missing = [s for s in sources if not s.exists()]
+    missing = [s for s in [*sources, *context] if not s.exists()]
     if grounding_checker is None:
         grounding_skipped = f"skipped (mode {mode_name})"
+        coverage_reason = f"mode {mode_name} does not read its sources"
         # A source this mode does not read is worth saying out loud, and nothing more.
         for source in missing:
             print(f"sources: {source} not found (not needed for mode {mode_name})", file=sys.stderr)
@@ -680,7 +713,7 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
             )
         elif missing:
             refusal = (
-                f"grounding gate: mode {mode_name} needs every listed source; "
+                f"grounding gate: mode {mode_name} needs every listed source and context file; "
                 f"{missing[0]} is not there"
             )
         else:
@@ -693,15 +726,11 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
                 # The same cap the write step used. Without it the gate scores the script
                 # against material the writer never saw, so a claim that happens to appear in
                 # the cut-away part passes: the fail-open direction for a gate.
-                findings = grounding_checker(
-                    text,
-                    build_writer_input(
-                        sources,
-                        max_words=int(
-                            cfg.get("sources", {}).get("max_words", source_readers.DEFAULT_MAX_WORDS)
-                        ),
-                    ),
+                writer_input = build_writer_input(
+                    [*sources, *context],
+                    max_words=int(cfg.get("sources", {}).get("max_words", source_readers.DEFAULT_MAX_WORDS)),
                 )
+                findings = grounding_checker(text, writer_input)
             except NotImplementedError as e:
                 # A strategy named by a mode but not built: the mode cannot run at all.
                 print(f"grounding gate: {e}", file=sys.stderr)
@@ -709,6 +738,7 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
             except (SourceError, OSError) as e:
                 refusal = f"grounding gate: {e}"
             else:
+                coverage = grounding_check.coverage(text, writer_input, {s.name for s in sources})
                 grounding_report = grounding_check.format_report(findings).splitlines()
                 print("\n".join(grounding_report), file=sys.stderr)
                 if findings:
@@ -716,9 +746,19 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
         if refusal is not None:
             print(refusal, file=sys.stderr)
             grounding_report.append(refusal)
+            if coverage is None:
+                coverage_reason = refusal
         failed["grounding"] = grounding_report if refusal is not None else []
 
     gated = Gated(0, script_bytes, text, meta, turns, mode_name, sources)
+    # Measured, not gated: how the words fell against the plan the outline states.
+    gated.metrics = dict(
+        metrics(turns),
+        sections=sections(text, cfg["outline"]),
+        coverage=coverage,
+        coverage_reason=coverage_reason,
+    )
+    print(sections_line(gated.metrics["sections"]), file=sys.stderr)
     gated.reports = {
         "structure": failed["structure"],
         "slop": slop_report,
@@ -901,7 +941,7 @@ def render_args(args: argparse.Namespace) -> int:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text(f"{time.strftime('%Y-%m-%d')} {args.script}\n")
 
-    m = metrics(turns)
+    m = gated.metrics
     print(
         f"metrics: distinct2 {m['distinct_2']:.2f}, mattr {m['mattr_50']:.2f}, "
         f"turn words mean {m['turn_words_mean']:.0f} max {m['turn_words_max']}, "
@@ -954,8 +994,10 @@ CHECK_EXAMPLES = """examples:
   podgen check --fixture
 
 stdout: one line per gate, `<gate> <result>` (passed, failed, or skipped with the reason),
-or with --json one object with `ok`, `exit_code` and a `gates` map of {result, report}.
-Gate reports also go to stderr.
+or with --json one object with `ok`, `exit_code`, a `gates` map of {result, report} and
+the script's `metrics`: `sections`, each planned question's words against its plan,
+`longest_statement_run`, and `coverage` of each source where the mode's grounding reads them.
+Gate reports and one `sections:` line also go to stderr.
 """
 
 
@@ -992,6 +1034,7 @@ def check_main(argv: list[str] | None = None) -> int:
                     "mode": gated.mode_name,
                     "format": gated.meta.get("format"),
                     "words": word_count(gated.turns),
+                    "metrics": gated.metrics,
                     "ok": gated.code == 0,
                     "exit_code": gated.code,
                     "gates": {g: {"result": gated.results[g], "report": gated.reports[g]} for g in GATE_EXITS},

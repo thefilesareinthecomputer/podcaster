@@ -125,12 +125,18 @@ sources: ~/notes/project/report.md
 words: 185
 ---
 # spine: the one question the whole episode answers
+# q(long): the sub-question that gets the most room
+# q: a sub-question of ordinary size
 [S1] First host's line.
 [S2] Second host's line.
 ```
 
 - `podgen write` prints the frontmatter block. Copy it as given.
 - `# spine:` names the question the episode answers. The rubric gate requires it.
+- `# q:` lines are the outline, one sub-question each. They are optional unless your show sets `require_outline = true`.
+  A line may carry a size, `# q(short):` or `# q(long):`, and a plain `# q:` is medium.
+  The writer's brief states how the word budget divides between the questions, by the weights in `[outline]` in your `config.toml` (1, 2 and 3 unless you change them).
+  Repeat a `# q` line directly above the turn that opens its scene, and `podgen check` measures the split: a `sections:` line on stderr, and `metrics.sections` in `--json` and the render log, give each question's words and turns against its planned share. It is measured, not gated.
 - Every other line is one turn: the speaker tag, a space, then the line.
 - [`src/podcaster/fixtures/short.md`](src/podcaster/fixtures/short.md) is a complete example, and your show's `prompts/rules.md` has the full writing rules.
 
@@ -164,7 +170,7 @@ To make a different podcast, edit a show's prompts, voices and config. The code 
 An AI agent working in another repository can make an episode from its own notes:
 
 1. `podgen write --show <show> --source <notes> --episode <name> --json` exits 5 and prints one JSON object: the target `script` path, `budget_words`, the `frontmatter` and the full `instruction`.
-2. The agent writes the script to that path. `podgen check --show <show> --script <path> --json` reports every gate at once, with the exit code of the first that failed.
+2. The agent writes the script to that path. `podgen check --show <show> --script <path> --json` reports every gate at once, with the exit code of the first that failed, and the script's `metrics`: words per planned section, the longest run without a question, and per-source coverage.
 3. `podgen run --show <show> --source <notes> --episode <name>` exits 0 when it renders, and prints the JSON log, with the audio and script paths, to stdout. `--copy-to <folder>` also copies the mp3 and its script into the agent's own folder.
 
 For a sandboxed run:
@@ -255,6 +261,7 @@ The gates run in this order: structure, slop, rubric, grounding, memory, first r
 | Option | Commands | What it does |
 |---|---|---|
 | `--source <paths>` | `write`, `run` | files or folders to read; `--recursive` includes subfolders |
+| `--context <paths>` | `write`, `run` | background read like a source: the brief says the episode is not about it, a scaled budget leaves it out, the grounding gate reads it, and the script records it as `context:` |
 | `--episode <name>` | `write`, `run` | the episode label, default `A` |
 | `--date YYYY-MM-DD` | `write`, `run` | the script's date, default today |
 | `--new-version` | `write`, `run` | write a fresh version instead of reusing the newest script |
@@ -309,16 +316,16 @@ The repo follows the uv tools SOP: one uv version (0.13.13, pinned in CI and in 
 **Branches.** Work lands on `develop`, the default branch. `main` changes only by a pull request from `develop`, and every merge into `main` is a release.
 
 **Versions.** The version lives only in `pyproject.toml`.
-- `develop` carries the next version as a dev release, for example `0.5.0.dev1`, so a build from it never reports a release's version. CI refuses a PR into `develop` without `.dev`.
-- After each release, set the next one: `uv version --bump minor --bump dev`.
+- `develop` carries a dev release, for example `0.5.1.dev1`, so a build from it never reports a release's version. CI refuses a PR into `develop` without `.dev`.
+- After each release, move `develop` to the next patch's dev release: `uv version --bump patch --bump dev`. That presumes nothing about the next release; its size (major, minor or patch) is chosen when the release PR is made.
 
 **A release:**
-1. On `develop`, run `uv version --bump stable` (`0.5.0.dev1` -> `0.5.0`), or `uv version X.Y.Z` for a fix-only release. Turn CHANGELOG's Unreleased heading into the version.
+1. On `develop`, set the release's number for the size chosen: `uv version --bump stable` for a patch (`0.5.1.dev1` -> `0.5.1`), `uv version --bump minor` or `--bump major` otherwise, or `uv version X.Y.Z`. Turn CHANGELOG's Unreleased heading into the version.
 2. Do the manual release checks (a fixture render on this Mac) and record them in the release PR.
 3. Open the PR from `develop` into `main`. CI requires a final version higher than `main`'s and a current `constraints.txt`.
 4. Merge it with a merge commit and the subject `Release: v<version> <summary>`, never squash or rebase.
 5. After the tests pass, CI tags `v<version>` and publishes the release. Release tags are protected: none can be deleted, moved or force-updated.
-6. Back on `develop`, bump to the next dev version.
+6. Back on `develop`, run `uv version --bump patch --bump dev`.
 
 An urgent fix takes the same route. Revert or finish unready work on `develop`, fix it there, and release at once.
 

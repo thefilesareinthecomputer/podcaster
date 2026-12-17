@@ -57,3 +57,37 @@ def show_at(root: Path | None = None):
     paths.init_show(root)
     with mock.patch.dict(os.environ, {paths.SHOW_ENV: str(root)}):
         yield (root / "scripts").resolve()
+
+
+def run_main(main, argv: list[str]) -> tuple[int, str, str]:
+    """`main(argv)` with stdout and stderr captured. Returns (exit code, stdout, stderr)."""
+    import contextlib
+    import io
+
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        try:
+            code = main(argv)
+        except SystemExit as e:
+            code = e.code if isinstance(e.code, int) else 1
+    return int(code or 0), out.getvalue(), err.getvalue()
+
+
+def fixture_script(head: list[str] = (), marks: dict[int, str] | None = None) -> str:
+    """The packaged fixture script with `head` lines after its spine and a comment line above chosen turns.
+
+    `marks` maps a turn's index (0 is the first turn) to the full comment line placed directly
+    above it, which is how a script marks where a section opens.
+    """
+    marks = marks or {}
+    out: list[str] = []
+    turn = 0
+    for line in FIXTURE.read_text(encoding="utf-8").splitlines():
+        if line.startswith("[S"):
+            if turn in marks:
+                out.append(marks[turn])
+            turn += 1
+        out.append(line)
+        if line.startswith("# spine:"):
+            out.extend(head)
+    return "\n".join(out) + "\n"
