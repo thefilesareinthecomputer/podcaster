@@ -419,12 +419,13 @@ def split_sources(writer_input: str) -> list[tuple[str, str]]:
     return [(name, "\n".join(lines)) for name, lines in blocks]
 
 
-def coverage(script_text: str, writer_input: str) -> list[dict]:
+def coverage(script_text: str, writer_input: str, only: set[str] | None = None) -> list[dict]:
     """Per source: its checkable facts, how many the script's turns speak, and the share.
 
     The same facts and the same matching the grounding gate uses, run the other way: from each
     source's facts to the spoken turns. Comment lines are not spoken, so a fact only in the
-    spine or the outline does not count. A source with no facts has no share (None).
+    spine or the outline does not count. A source with no facts has no share (None). `only`
+    keeps the blocks with those basenames, so background read beside the sources is not scored.
 
     Raises `ScriptError` when the script text is not a valid script.
     """
@@ -435,6 +436,8 @@ def coverage(script_text: str, writer_input: str) -> list[dict]:
     spoken_text = normalize(spoken)
     out = []
     for name, text in split_sources(writer_input):
+        if only is not None and name not in only:
+            continue
         facts = extract_facts(text)
         used = sum(_matched(f, spoken_facts, spoken_text) for f in facts)
         out.append({"source": name, "facts": len(facts), "used": used, "share": round(used / len(facts), 3) if facts else None})

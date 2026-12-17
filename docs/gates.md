@@ -86,8 +86,9 @@ and a script with neither uses `[mode].default` from `config.toml`.
   so a synthesis script exits 10 instead of rendering unchecked.
 - `briefing` and `study-review` skip this gate.
 
-The gate reopens the files in the script's `sources:` frontmatter
+The gate reopens the files in the script's `sources:` and `context:` frontmatter
 and flags any number, acronym or proper name that appears in none of them.
+`context:` is background named with `--context`: the gate reads it, and coverage does not score it.
 It cannot catch a real fact that has been mischaracterized:
 a source saying "80 percent" and a script saying "nearly all" passes.
 

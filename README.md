@@ -261,6 +261,7 @@ The gates run in this order: structure, slop, rubric, grounding, memory, first r
 | Option | Commands | What it does |
 |---|---|---|
 | `--source <paths>` | `write`, `run` | files or folders to read; `--recursive` includes subfolders |
+| `--context <paths>` | `write`, `run` | background read like a source: the brief says the episode is not about it, a scaled budget leaves it out, the grounding gate reads it, and the script records it as `context:` |
 | `--episode <name>` | `write`, `run` | the episode label, default `A` |
 | `--date YYYY-MM-DD` | `write`, `run` | the script's date, default today |
 | `--new-version` | `write`, `run` | write a fresh version instead of reusing the newest script |

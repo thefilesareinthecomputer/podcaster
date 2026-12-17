@@ -67,13 +67,13 @@ def parse_script(text: str) -> list[Turn]:
     return turns
 
 
-def sources_from_meta(meta: dict[str, str]) -> list[Path]:
-    """The script's `sources` frontmatter value as paths, in the order the writer input used.
+def sources_from_meta(meta: dict[str, str], key: str = "sources") -> list[Path]:
+    """The script's `sources` (or `context`) frontmatter value as paths, in the order the writer input used.
 
     The value is a comma-separated list, written absolute by pipeline.py. An absent or
     empty key gives an empty list. Whether each path still exists is the caller's gate.
     """
-    raw = meta.get("sources", "")
+    raw = meta.get(key, "")
     return [Path(part.strip()) for part in raw.split(",") if part.strip()]
 
 

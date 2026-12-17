@@ -17,6 +17,11 @@ the release PR into `main` turns that heading into the version.
   the mode's grounding gate reads the sources (digest today), `coverage`: per source its
   checkable facts, how many the script speaks, and the share. Elsewhere `coverage` is null and
   `coverage_reason` says why. Logged, not gated.
+- `podgen write` and `podgen run` take `--context PATH...` for background material. It is read
+  and marked like a source after the sources, the brief names it as background the episode is
+  not about, a scaled budget counts only the sources, the script records it as `context:`, and
+  the grounding gate reads it beside the sources (under the same confinement). A file given as
+  both a source and context is refused with exit 4.
 - `docs/research/` added: a study of how six reference projects build a podcast script, with
   what podcaster adopts, defers and declines.
 

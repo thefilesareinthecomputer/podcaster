@@ -178,8 +178,8 @@ def load_config(path: Path) -> dict:
     return cfg
 
 
-def resolve_source_paths(meta: dict, root: Path) -> list[Path]:
-    """The script's `sources` frontmatter as paths this machine can open.
+def resolve_source_paths(meta: dict, root: Path, key: str = "sources") -> list[Path]:
+    """The script's `sources` (or, with `key`, `context`) frontmatter as paths this machine can open.
 
     Three spellings, all valid, because a script does not always stay where it was written:
 
@@ -192,14 +192,14 @@ def resolve_source_paths(meta: dict, root: Path) -> list[Path]:
       even with the source file sitting next to it.
     """
     resolved = []
-    for p in sources_from_meta(meta):
+    for p in sources_from_meta(meta, key):
         p = p.expanduser()
         resolved.append((p if p.is_absolute() else root / p).resolve())
     return resolved
 
 
 def readable_sources(meta: dict, root: Path) -> tuple[list[Path], list[Path]]:
-    """Split a script's sources into the ones this run will open and the ones it refuses.
+    """Split a script's sources and context into the ones this run will open and the ones it refuses.
 
     Sources are confined to the show root or to home, which is where every real source lives
     on these machines. Anything else is named and skipped rather than opened. The confinement
@@ -210,7 +210,7 @@ def readable_sources(meta: dict, root: Path) -> tuple[list[Path], list[Path]]:
     allowed_roots = [root.resolve(), Path.home().resolve()]
     ok: list[Path] = []
     refused: list[Path] = []
-    for p in resolve_source_paths(meta, root):
+    for p in [*resolve_source_paths(meta, root), *resolve_source_paths(meta, root, "context")]:
         (ok if any(p.is_relative_to(a) for a in allowed_roots) else refused).append(p)
     return ok, refused
 
@@ -651,6 +651,9 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
 
     root = Path(cfg["_root"])
     sources = resolve_source_paths(meta, root)
+    # Background the script was written with: read by the grounding gate beside the sources,
+    # under the same confinement, and left out of coverage, which is about the sources.
+    context = resolve_source_paths(meta, root, "context")
     failed: dict[str, list[str]] = {}
 
     # The structure gate: host balance, turn length, the outline, banned artifacts. Config
@@ -686,7 +689,7 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
     coverage = None
     coverage_reason = None
     grounding_checker = modes.grounding.checker(mode_spec.grounding)
-    missing = [s for s in sources if not s.exists()]
+    missing = [s for s in [*sources, *context] if not s.exists()]
     if grounding_checker is None:
         grounding_skipped = f"skipped (mode {mode_name})"
         coverage_reason = f"mode {mode_name} does not read its sources"
@@ -710,7 +713,7 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
             )
         elif missing:
             refusal = (
-                f"grounding gate: mode {mode_name} needs every listed source; "
+                f"grounding gate: mode {mode_name} needs every listed source and context file; "
                 f"{missing[0]} is not there"
             )
         else:
@@ -724,7 +727,7 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
                 # against material the writer never saw, so a claim that happens to appear in
                 # the cut-away part passes: the fail-open direction for a gate.
                 writer_input = build_writer_input(
-                    sources,
+                    [*sources, *context],
                     max_words=int(cfg.get("sources", {}).get("max_words", source_readers.DEFAULT_MAX_WORDS)),
                 )
                 findings = grounding_checker(text, writer_input)
@@ -735,7 +738,7 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
             except (SourceError, OSError) as e:
                 refusal = f"grounding gate: {e}"
             else:
-                coverage = grounding_check.coverage(text, writer_input)
+                coverage = grounding_check.coverage(text, writer_input, {s.name for s in sources})
                 grounding_report = grounding_check.format_report(findings).splitlines()
                 print("\n".join(grounding_report), file=sys.stderr)
                 if findings:
