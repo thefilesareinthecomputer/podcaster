@@ -104,5 +104,17 @@ class Config(unittest.TestCase):
                 self.assertIn("[render] loudness_lufs", err)
 
 
+    def test_an_mp3_bitrate_that_is_not_a_rate_like_96k_is_a_config_error(self):
+        for bad in ("96", '"fast"', '"96k; rm -rf x"', '"96K"'):
+            with self.subTest(bad=bad), support.show_at() as scripts:
+                cfg = scripts.parent / "config.toml"
+                text = cfg.read_text(encoding="utf-8")
+                self.assertIn('mp3_bitrate = "96k"', text)
+                cfg.write_text(text.replace('mp3_bitrate = "96k"', f"mp3_bitrate = {bad}"), encoding="utf-8")
+                code, _, err = support.run_main(render.check_main, ["--fixture", "--show", str(scripts.parent)])
+                self.assertEqual(code, exits.BAD_INPUT, err)
+                self.assertIn("[render] mp3_bitrate", err)
+
+
 if __name__ == "__main__":
     unittest.main()

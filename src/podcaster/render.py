@@ -158,6 +158,11 @@ def load_config(path: Path) -> dict:
     # the value is a typo, not a choice, and ffmpeg's loudnorm refuses most of that range anyway.
     if isinstance(lufs, bool) or not isinstance(lufs, (int, float)) or not -70 <= lufs <= -5:
         raise ConfigError(f"{path}: [render] loudness_lufs must be a number from -70 to -5 (podcasts use -16), got {lufs!r}")
+    # ffmpeg's -b:a, and part of a command podgen prints for a person or an agent to run, so
+    # only the plain form "<digits>k" is accepted.
+    bitrate = render_cfg.get("mp3_bitrate", "96k")
+    if not isinstance(bitrate, str) or not re.fullmatch(r"\d{2,3}k", bitrate):
+        raise ConfigError(f'{path}: [render] mp3_bitrate must be a rate like "96k" or "128k", got {bitrate!r}')
     try:
         # Merged over the defaults here, once, so a bad weight is a config error for every
         # command and no later step has to find it.
@@ -1060,7 +1065,7 @@ def render_args(args: argparse.Namespace) -> int:
     if mp3_failed:
         print(
             f"mp3 failed: {mp3_failed}; the wav is kept at {final_wav}. Encode it with: "
-            f"ffmpeg -i {shlex.quote(str(final_wav))} -b:a {rcfg['mp3_bitrate']} "
+            f"ffmpeg -i {shlex.quote(str(final_wav))} -b:a {shlex.quote(rcfg['mp3_bitrate'])} "
             f"{shlex.quote(str(final_wav.with_suffix('.mp3')))}",
             file=sys.stderr,
         )
@@ -1083,7 +1088,7 @@ CHECK_EXAMPLES = """examples:
   podgen check --fixture
 
 stdout: one line per gate, `<gate> <result>` (passed, failed, or skipped with the reason),
-or with --json one object with `ok`, `exit_code`, the `sources` and `context` the gates read,
+or with --json one object with `ok`, `exit_code`, the `sources` and `context` the script names,
 a `gates` map of {result, report} and the script's `metrics`: `sections` (each planned
 question's words against its plan), `longest_statement_run`, and `coverage` of each source
 where the mode's grounding reads them.

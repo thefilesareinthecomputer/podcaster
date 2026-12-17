@@ -5,8 +5,10 @@ the release PR into `main` turns that heading into the version.
 
 ## Unreleased
 
-- The render log and `podgen check --json` list the `context` files the gates read; `check --json`
-  also lists the `sources`.
+- The render log and `podgen check --json` list the `context` files the script's frontmatter
+  names; `check --json` also lists the `sources`.
+- `[render] mp3_bitrate` must be a rate like `"96k"`; anything else is a config error (exit 1)
+  before a render starts.
 - A mode that skips the grounding gate no longer checks whether a listed path outside the show and
   home exists; it names such a path as outside instead of found or not found.
 - `podgen render` runs the script gates before loading an engine, so on a Mac too small for the
