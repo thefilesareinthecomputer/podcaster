@@ -7,6 +7,9 @@ and mp3 with built-in or open-weight voices. Usage is in the README.
 If a local, untracked `tasks/` folder exists, read `tasks/todo.md` and `tasks/machines.md`
 first. They hold the current state and machine-specific notes.
 
+This repo's project vault is `kb/`; graduated docs are in `docs/`. The vault is local and
+untracked like `tasks/`; `docs/research/` holds the studies the design draws on.
+
 ## Core rule: generic engine, customized at the edges
 
 The package under `src/podcaster/` knows nothing about any subject, person, voice or episode.

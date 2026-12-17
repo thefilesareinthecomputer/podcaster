@@ -23,10 +23,11 @@ voices/*.wav
 *.mp3
 *.aiff
 
-# Local archive, working notes and local agent tooling
+# Local archive, working notes, the project vault and local agent tooling
 __archive/
 _archive/
 tasks/
+kb/
 .claude/
 
 # repo standard
