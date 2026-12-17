@@ -22,6 +22,8 @@ the release PR into `main` turns that heading into the version.
   not about, a scaled budget counts only the sources, the script records it as `context:`, and
   the grounding gate reads it beside the sources (under the same confinement). A file given as
   both a source and context is refused with exit 4.
+- Release steps (README, Development): after a release `develop` moves to the next patch's dev
+  version (`uv version --bump patch --bump dev`); the release's size is chosen in its release PR.
 - `docs/research/` added: a study of how six reference projects build a podcast script, with
   what podcaster adopts, defers and declines.
 

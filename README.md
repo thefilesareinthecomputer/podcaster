@@ -316,16 +316,16 @@ The repo follows the uv tools SOP: one uv version (0.13.13, pinned in CI and in 
 **Branches.** Work lands on `develop`, the default branch. `main` changes only by a pull request from `develop`, and every merge into `main` is a release.
 
 **Versions.** The version lives only in `pyproject.toml`.
-- `develop` carries the next version as a dev release, for example `0.5.0.dev1`, so a build from it never reports a release's version. CI refuses a PR into `develop` without `.dev`.
-- After each release, set the next one: `uv version --bump minor --bump dev`.
+- `develop` carries a dev release, for example `0.5.1.dev1`, so a build from it never reports a release's version. CI refuses a PR into `develop` without `.dev`.
+- After each release, move `develop` to the next patch's dev release: `uv version --bump patch --bump dev`. That presumes nothing about the next release; its size (major, minor or patch) is chosen when the release PR is made.
 
 **A release:**
-1. On `develop`, run `uv version --bump stable` (`0.5.0.dev1` -> `0.5.0`), or `uv version X.Y.Z` for a fix-only release. Turn CHANGELOG's Unreleased heading into the version.
+1. On `develop`, set the release's number for the size chosen: `uv version --bump stable` for a patch (`0.5.1.dev1` -> `0.5.1`), `uv version --bump minor` or `--bump major` otherwise, or `uv version X.Y.Z`. Turn CHANGELOG's Unreleased heading into the version.
 2. Do the manual release checks (a fixture render on this Mac) and record them in the release PR.
 3. Open the PR from `develop` into `main`. CI requires a final version higher than `main`'s and a current `constraints.txt`.
 4. Merge it with a merge commit and the subject `Release: v<version> <summary>`, never squash or rebase.
 5. After the tests pass, CI tags `v<version>` and publishes the release. Release tags are protected: none can be deleted, moved or force-updated.
-6. Back on `develop`, bump to the next dev version.
+6. Back on `develop`, run `uv version --bump patch --bump dev`.
 
 An urgent fix takes the same route. Revert or finish unready work on `develop`, fix it there, and release at once.
 

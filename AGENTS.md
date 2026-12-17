@@ -63,10 +63,10 @@ layer. No subject names, personal references, voice ids or prompt text in code.
 - Engines and writers live in memory-gated registries (`engines/`, `writers/`), modes in
   `modes/`. New ones register there, never inside `pipeline.py` or `render.py`.
 - Relative paths in a show's config resolve against the show folder and are confined to it;
-  only `sources:` may also point anywhere under home. Model ids must be in `mlx-community/`.
-  The slop linter and the fixture are not configurable.
-- A script's `sources:` frontmatter is written `~/...` for anything under home and absolute
-  otherwise. Never write a path relative to the working directory.
+  only a script's `sources:` and `context:` may also point anywhere under home. Model ids
+  must be in `mlx-community/`. The slop linter and the fixture are not configurable.
+- A script's `sources:` and `context:` frontmatter is written `~/...` for anything under home
+  and absolute otherwise. Never write a path relative to the working directory.
 - Six checks run before audio, each with its own exit code: structure (12), slop (3),
   rubric (6), grounding (7), memory preflight (8), fixture-first (9).
   `--allow-slop` is for a verbatim quote, with the reason stated.
