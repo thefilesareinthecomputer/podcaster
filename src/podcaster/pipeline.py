@@ -168,19 +168,38 @@ def resolve_sources(paths: list[Path], recursive: bool = False) -> list[Path]:
     return files
 
 
+def marker_labels(source_files: list[Path]) -> list[str]:
+    """The name each source's marker carries: its basename, or where two sources share one, the
+    shortest trailing path that tells them apart (`engines/__init__.py`, `writers/__init__.py`).
+
+    Read from the resolved path, so the write step and the render's grounding gate, which
+    reopens the same files from the script's frontmatter, label them alike.
+    """
+    parts = [f.resolve().parts for f in source_files]
+    depth = [1] * len(parts)
+    while True:
+        labels = ["/".join(p[-d:]) for p, d in zip(parts, depth)]
+        clashing = [i for i, label in enumerate(labels) if labels.count(label) > 1 and depth[i] < len(parts[i])]
+        if not clashing:
+            return labels
+        for i in clashing:
+            depth[i] += 1
+
+
 def build_writer_input(
     source_files: list[Path], fetch: sources.Fetch | None = None, max_words: int | None = None
 ) -> str:
     """Join source files into one writer input, each behind a marker naming its file.
 
     The contract, which FEATURE-000017's grounding checker and Synthesis mode parse:
-    each source opens with a line that is exactly `<<< source: <basename> >>>`, where the
-    basename is the file's name without its folders, and no other line in the input starts
-    with `<<< source:`. A marker is followed by a blank line, then that source's text with
+    each source opens with a line that is exactly `<<< source: <label> >>>`, where the label
+    is the file's name without its folders, or for sources sharing a name the shortest trailing
+    path that tells them apart (marker_labels), and no other line in the input starts with
+    `<<< source:`. A marker is followed by a blank line, then that source's text with
     trailing whitespace stripped; a blank line separates one source from the next. Sources
     keep the order they are given in, which is the caller's order, so the input is stable
-    across runs. A source whose own text forges a marker line raises SourceError, and so
-    do two sources sharing a basename, since the marker could not tell them apart.
+    across runs. A source whose own text forges a marker line raises SourceError, and so does
+    the same file given twice, since no label could tell its two copies apart.
 
     A source's own leading YAML frontmatter (a `---` fenced block at the top) is metadata
     about that file, not material, and is stripped before marking, so the only `---` block
@@ -192,12 +211,12 @@ def build_writer_input(
     is supplied, since nothing leaves the machine by default. `max_words` caps the finished
     input with a visible marker rather than cutting silently.
     """
-    names = [s.name for s in source_files]
-    for name in names:
-        if names.count(name) > 1:
-            raise SourceError(f"two sources share the name {name}; markers carry basenames, so rename one")
+    labels = marker_labels(source_files)
+    for label in labels:
+        if labels.count(label) > 1:
+            raise SourceError(f"{label} is given twice as a source; name it once")
     blocks: list[str] = []
-    for source in source_files:
+    for source, label in zip(source_files, labels):
         try:
             raw, notes = sources.read_one(source, fetch)
         except OSError:
@@ -216,7 +235,7 @@ def build_writer_input(
         # is what tells the checker which source a claim came from.
         if any(line.lstrip().startswith("<<< source:") for line in text.splitlines()):
             raise SourceError(f"{source} contains a line starting with '<<< source:'")
-        blocks.append(f"{SOURCE_MARKER.format(name=source.name)}\n\n{text.rstrip()}")
+        blocks.append(f"{SOURCE_MARKER.format(name=label)}\n\n{text.rstrip()}")
     if max_words is not None:
         blocks = cap_blocks(blocks, max_words)
     return "\n\n".join(blocks)

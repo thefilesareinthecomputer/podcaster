@@ -747,7 +747,7 @@ def grounding_gate(
         # Imported here, not at module scope: pipeline.py imports this module, so the
         # dependency only runs one way at import time.
         from podcaster import sources as source_readers
-        from podcaster.pipeline import SourceError, build_writer_input
+        from podcaster.pipeline import SourceError, build_writer_input, marker_labels
 
         try:
             # The same cap the write step used. Without it the gate scores the script against
@@ -765,7 +765,9 @@ def grounding_gate(
         except (SourceError, OSError) as e:
             refusal = f"grounding gate: {e}"
         else:
-            result.coverage = grounding_check.coverage(text, writer_input, {s.name for s in sources})
+            # Coverage is about the sources, not the background, keyed by the labels their markers carry.
+            labels = marker_labels([*sources, *context])[: len(sources)]
+            result.coverage = grounding_check.coverage(text, writer_input, set(labels))
             result.report = grounding_check.format_report(findings).splitlines()
             print("\n".join(result.report), file=sys.stderr)
             if findings:
