@@ -241,6 +241,49 @@ def question_key(question: str) -> str:
     return " ".join(question.lower().split())
 
 
+QUESTION_SEPARATOR = " | "
+
+
+def recorded_questions(meta: dict) -> list[str]:
+    """The user's questions a script's frontmatter records under `questions:`, in order."""
+    raw = meta.get("questions", "")
+    return [q.strip() for q in raw.split(QUESTION_SEPARATOR.strip()) if q.strip()]
+
+
+def _same_question(a: str, b: str) -> bool:
+    """Case, spacing and a final question mark aside, which the brief tells the writer to drop."""
+    return question_key(a).rstrip("?").rstrip() == question_key(b).rstrip("?").rstrip()
+
+
+def questions_errors(text: str) -> list[str]:
+    """Where a script's outline departs from the questions its frontmatter records. Empty: it matches.
+
+    With no `questions:` in the frontmatter the writer planned its own outline, and nothing is
+    held. Otherwise every distinct `# q` question, in the order it first appears and with any
+    size mark, has to be the recorded question at that place; the first difference is named.
+    """
+    meta, body, _ = strip_frontmatter(text)
+    expected = recorded_questions(meta)
+    if not expected:
+        return []
+    found: list[str] = []
+    for raw in body.splitlines():
+        m = OUTLINE.match(raw.strip())
+        if m and not any(_same_question(m.group("question").strip(), q) for q in found):
+            found.append(m.group("question").strip())
+    for i, (got, want) in enumerate(zip(found, expected), start=1):
+        if not _same_question(got, want):
+            return [f"outline question {i} is {got!r}; the frontmatter's questions: give {want!r} there, word for word"]
+    if len(found) < len(expected):
+        return [
+            f"the outline has {len(found)} question(s) and the frontmatter's questions: lists {len(expected)}; "
+            f"missing: {expected[len(found)]!r}"
+        ]
+    if len(found) > len(expected):
+        return [f"outline question {len(expected) + 1} is {found[len(expected)]!r}; the frontmatter's questions: list only {len(expected)}"]
+    return []
+
+
 def planned_outline(text: str) -> list[Question]:
     """The episode's plan: each distinct `# q` question in the order it first appears.
 

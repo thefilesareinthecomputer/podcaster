@@ -105,10 +105,11 @@ podgen run --source ~/notes/project --episode A
 
 If a gate refuses the script, the message names the turn or line and the problem. Fix the script and run the same command again.
 
-- **Sources** can be files or folders, anywhere on disk: `.md`, `.txt`, `.pdf`, `.html` and `.url` (a list of links, fetched only with `--fetch`).
+- **Sources** can be files or folders, anywhere on disk: `.md`, `.txt`, `.pdf`, `.html` and `.url` (a list of links, fetched only with `--fetch`). A folder inside a git repository is read as code: every file git tracks under it, skipping lockfiles, vendored code, files named like secrets and binaries, each named as it is skipped.
 - **Episode names** are free labels used in file names. Scripts are saved as `<show>/scripts/<date>-<episode>.md`, dated today unless you pass `--date YYYY-MM-DD`. Pass the same `--date` if you finish a script after midnight.
 - **Modes** pick the kind of episode. `briefing`, the default, is a two-host conversation about your material. `digest` summarizes documents, and its gate checks every number and name against them.
 - **Shape and length.** `--format` picks `deep-dive` (default), `brief` (one host), `critique`, `debate` or `walkthrough` (a book or paper, in the author's order); each opens and ends its own way. `--length short` or `long` scales the word budget by 0.5 or 1.6. `--focus "..."` adds one instruction for this episode.
+- **Your own questions.** `--question "..."` (repeat it) or `--questions FILE` (one per line) makes your questions the episode's outline, in your order, and the gate holds the script to them. When the sources pass `[sources] max_words`, the questions also choose which files the writer sees, and every file left out is named. For example, an episode about a codebase: `podgen write --source ~/code/project --question "How does a request reach the database?" --question "Where can it fail?"`.
 
 <details>
 <summary><b>What a script looks like</b></summary>

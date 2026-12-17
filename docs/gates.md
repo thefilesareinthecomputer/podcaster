@@ -25,6 +25,7 @@ Settings live in `[gate]` in `config.toml`.
   Two-host formats need at least 30 percent of turns per host (`min_turn_share`).
   A one-host format fails on any `[S2]` turn.
 - No turn may run over 120 words (`max_turn_words`).
+- A script whose frontmatter records `questions:` (written with `podgen write --question` or `--questions`) must carry exactly those questions as its outline, in that order. Case, spacing, a size mark and a final question mark aside, any difference fails and the first one is named.
 - `# q:` outline lines are required only when `require_outline = true`.
   The shipped config sets it to `false`.
 - An outline line may carry a size: `# q(short):`, `# q(medium):` or `# q(long):`.

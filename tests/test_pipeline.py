@@ -106,17 +106,56 @@ class SourceResolution(unittest.TestCase):
 class WriterInput(unittest.TestCase):
     """Sources join into one input, each behind a `<<< source: <basename> >>>` marker."""
 
-    def test_two_sources_with_the_same_basename_are_refused(self):
+    def test_sources_sharing_a_basename_are_marked_by_the_shortest_path_that_tells_them_apart(self):
+        # A codebase repeats names like __init__.py, so a marker that carried only the basename
+        # could not say which file a passage came from.
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            (root / "one").mkdir()
-            (root / "two").mkdir()
-            a, b = root / "one" / "notes.md", root / "two" / "notes.md"
-            a.write_text("alpha\n")
-            b.write_text("beta\n")
-            with self.assertRaises(pipeline.SourceError) as ctx:
-                pipeline.build_writer_input([a, b])
-        self.assertIn("notes.md", str(ctx.exception))
+            files = {
+                "one/notes.md": "alpha\n",
+                "two/notes.md": "beta\n",
+                "x/deep/init.py": "gamma\n",
+                "y/deep/init.py": "delta\n",
+                "solo.md": "epsilon\n",
+            }
+            for rel, text in files.items():
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text(text)
+            built = pipeline.build_writer_input([root / rel for rel in files])
+        markers = [ln for ln in built.splitlines() if ln.startswith("<<< source:")]
+        self.assertEqual(
+            markers,
+            [
+                "<<< source: one/notes.md >>>",
+                "<<< source: two/notes.md >>>",
+                "<<< source: x/deep/init.py >>>",
+                "<<< source: y/deep/init.py >>>",
+                "<<< source: solo.md >>>",
+            ],
+        )
+
+    def test_coverage_reports_same_named_sources_under_their_labels(self):
+        import json
+
+        from podcaster import render
+
+        with support.show_at() as scripts:
+            show = scripts.parent
+            for sub, fact in (("one", "eleven wet mornings"), ("two", "three wet mornings")):
+                (show / "in" / sub).mkdir(parents=True)
+                (show / "in" / sub / "notes.md").write_text(f"The log for April had {fact}.\n")
+            script = scripts / "2026-09-19-dup.md"
+            script.write_text(
+                "---\ndate: 2026-09-19\nepisode: dup\nmode: digest\n"
+                f"sources: {show}/in/one/notes.md, {show}/in/two/notes.md\n---\n"
+                "# spine: which April count does the town budget on\n"
+                "[S1] One log for April says eleven wet mornings, kept by hand in pencil every single morning of the month by the volunteer.\n"
+                "[S2] The other says three wet mornings, and that is the sheet the town used when it wrote the drainage budget in May.\n",
+                encoding="utf-8",
+            )
+            code, out, err = support.run_main(render.check_main, ["--script", str(script), "--show", str(show), "--json"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual([c["source"] for c in json.loads(out)["metrics"]["coverage"]], ["one/notes.md", "two/notes.md"])
 
     def test_two_sources_keep_their_order_with_a_marker_each(self):
         with tempfile.TemporaryDirectory() as d:
@@ -368,7 +407,7 @@ class ModeWiring(unittest.TestCase):
                 ],
                 root,
             )
-            source_words = len(pipeline.build_writer_input([source]).split())
+            source_words = 4000  # the material, not counting its marker line
         expected = length.scaled(cfg["modes"]["digest"], cfg, source_words)
         fixed = CFG["episode"]["target_minutes"] * CFG["episode"]["words_per_minute"]
         self.assertEqual(code, 5)

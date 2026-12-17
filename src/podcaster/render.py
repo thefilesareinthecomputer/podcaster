@@ -31,6 +31,7 @@ from podcaster.script_format import (
     metrics,
     outline,
     outline_errors,
+    questions_errors,
     outline_weights,
     parse_script,
     section_starts,
@@ -746,7 +747,7 @@ def grounding_gate(
         # Imported here, not at module scope: pipeline.py imports this module, so the
         # dependency only runs one way at import time.
         from podcaster import sources as source_readers
-        from podcaster.pipeline import SourceError, build_writer_input
+        from podcaster.pipeline import SourceError, build_writer_input, marker_labels
 
         try:
             # The same cap the write step used. Without it the gate scores the script against
@@ -764,7 +765,9 @@ def grounding_gate(
         except (SourceError, OSError) as e:
             refusal = f"grounding gate: {e}"
         else:
-            result.coverage = grounding_check.coverage(text, writer_input, {s.name for s in sources})
+            # Coverage is about the sources, not the background, keyed by the labels their markers carry.
+            labels = marker_labels([*sources, *context])[: len(sources)]
+            result.coverage = grounding_check.coverage(text, writer_input, set(labels))
             result.report = grounding_check.format_report(findings).splitlines()
             print("\n".join(result.report), file=sys.stderr)
             if findings:
@@ -831,6 +834,8 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
     structural = structure_check(turns, questions, dict(cfg.get("gate", {}), hosts=hosts_n))
     # A size nobody defined has no weight, so the plan it belongs to cannot be divided.
     structural += outline_errors(text)
+    # A script written from the user's own questions keeps them as its outline.
+    structural += questions_errors(text)
     for line in structural:
         print(f"structure gate: {line}", file=sys.stderr)
     failed["structure"] = [f"structure gate: {line}" for line in structural]

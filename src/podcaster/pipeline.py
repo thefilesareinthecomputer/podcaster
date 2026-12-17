@@ -15,13 +15,16 @@ from __future__ import annotations
 
 import argparse
 import json
+from collections import Counter
 import re
+import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
 
 from podcaster import engines, exits, guard, modes, paths, render, sources, writers
-from podcaster.script_format import ScriptError, outline_weights, parse_script, strip_frontmatter
+from podcaster.script_format import QUESTION_SEPARATOR, ScriptError, outline_weights, parse_script, strip_frontmatter
 
 SOURCE_SUFFIXES = sources.EXTENSIONS  # .md .txt .pdf .html .htm .url
 
@@ -38,29 +41,169 @@ class SourceError(ValueError):
     """A --source path that cannot be turned into source text. The message names the path."""
 
 
+GIT_TIMEOUT_S = 30  # listing even a large repo takes well under a second
+# A folder handed to podgen may carry its own .git/config, and git runs some of its settings as
+# commands; these turn off the ones a read-only listing would otherwise run.
+GIT_SAFE = ["-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null"]
+LOCKFILES = {
+    "uv.lock", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "pipfile.lock",
+    "cargo.lock", "gemfile.lock", "composer.lock", "go.sum",
+}
+GENERATED_DIRS = ("vendor", "node_modules", "dist", "build", ".venv")
+KEY_FILE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".tfvars", ".tfstate", ".kdbx")
+KEY_FILE_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".netrc", ".npmrc", ".pypirc", ".pgpass"}
+SECRET_DIRS = {"secrets", "secret", ".ssh", ".gnupg", "credentials"}
+# Shapes of a live credential in a file's first 8 KiB: a private key block and common token prefixes.
+CREDENTIAL = re.compile(
+    rb"PRIVATE KEY-----|\bAKIA[0-9A-Z]{16}\b|\bghp_[A-Za-z0-9]{20,}|\bgithub_pat_[A-Za-z0-9_]{20,}"
+    rb"|\bsk-[A-Za-z0-9_-]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}"
+)
+MAX_SOURCE_BYTES = 1_000_000
+NOT_READ_SHOWN = 5
+
+
+def printable(text: str) -> str:
+    """A name from a repository, safe to print: control characters replaced with '?'."""
+    return "".join(ch if ch.isprintable() else "?" for ch in text)
+
+
+def git_tracked(folder: Path) -> list[Path] | None:
+    """The files git tracks under `folder`, or None when it is not inside a git work tree.
+
+    Raises SourceError when git answers that it is a work tree and then fails to list it, so a
+    broken repository is said out loud instead of read as a plain folder.
+    """
+    try:
+        inside = subprocess.run(
+            ["git", *GIT_SAFE, "-C", str(folder), "rev-parse", "--is-inside-work-tree"],
+            capture_output=True, text=True, timeout=GIT_TIMEOUT_S,
+        )
+        if inside.returncode != 0 or inside.stdout.strip() != "true":
+            return None
+        listed = subprocess.run(
+            ["git", *GIT_SAFE, "-C", str(folder), "ls-files", "-z"], capture_output=True, timeout=GIT_TIMEOUT_S
+        )
+    except subprocess.TimeoutExpired as e:
+        raise SourceError(f"git did not answer within {GIT_TIMEOUT_S}s for {folder}; check the repository there") from e
+    if listed.returncode != 0:
+        raise SourceError(f"git could not list the files in {folder}: {listed.stderr.decode(errors='replace').strip()}")
+    return [folder / rel for rel in listed.stdout.decode(errors="replace").split("\0") if rel]
+
+
+def code_skip_reason(path: Path, rel: str, folder: Path) -> str | None:
+    """Why a tracked file is not read into the brief, or None to read it.
+
+    The brief goes to whoever writes the script, so a committed secret must not reach it. The
+    name, folder and content checks here are best effort: a secret in a file that matches none
+    of them is still read.
+    """
+    name = path.name.lower()
+    if path.is_symlink():
+        return "a symlink; never followed"
+    # git lists from its index, so a parent folder swapped for a link, or an index entry with
+    # '..' in it, would otherwise reach outside the folder named.
+    if not path.resolve().is_relative_to(folder.resolve()):
+        return "resolves outside the folder; never followed"
+    if not path.is_file():
+        return "tracked but not on disk (a submodule or a deleted file)"
+    if name in LOCKFILES or name.endswith(".lock"):
+        return "a lockfile"
+    folders = [part.lower() for part in rel.split("/")[:-1]]
+    for d in GENERATED_DIRS:
+        if d in folders:
+            return f"under {d}/, vendored or generated code"
+    if (
+        name.startswith(".env")
+        or name.endswith(KEY_FILE_SUFFIXES)
+        or name in KEY_FILE_NAMES
+        or "credential" in name
+        or "secret" in name
+        or SECRET_DIRS.intersection(folders)
+    ):
+        return "named like a secret; never read"
+    if path.suffix.lower() in sources.URLS:
+        return "a list of links; never fetched from a repository"
+    try:
+        if path.stat().st_size > MAX_SOURCE_BYTES:
+            return "larger than 1 MB"
+        with open(path, "rb") as fh:
+            head = fh.read(8192)
+    except OSError as e:
+        return f"could not be read: {e.strerror or e}"
+    if CREDENTIAL.search(head):
+        return "holds what looks like a credential; never read"
+    if path.suffix.lower() not in sources.PDF and b"\0" in head:
+        return "binary"
+    return None
+
+
+def read_git_folder(folder: Path, tracked: list[Path]) -> list[Path]:
+    """The tracked files to read, in path order, each skip named on stderr."""
+    found = []
+    for f in sorted(tracked, key=lambda p: p.relative_to(folder).as_posix()):
+        rel = f.relative_to(folder).as_posix()
+        reason = code_skip_reason(f, rel, folder)
+        if reason:
+            print(f"sources: skipped {printable(rel)}: {reason}", file=sys.stderr)
+        else:
+            found.append(f)
+    if not found:
+        raise SourceError(f"{folder} is in a git repository, and every file it tracks was skipped (reasons above)")
+    return found
+
+
+def note_not_read(folder: Path, candidates: list[Path], why: str) -> None:
+    """Name the files a plain folder read leaves out, so code next to notes is not dropped silently."""
+    left = sorted(
+        (p.name for p in candidates if sources.readable_file(p) and p.suffix.lower() not in SOURCE_SUFFIXES and not p.name.startswith(".")),
+    )
+    if left:
+        shown = ", ".join(printable(n) for n in left[:NOT_READ_SHOWN]) + (f" and {len(left) - NOT_READ_SHOWN} more" if len(left) > NOT_READ_SHOWN else "")
+        print(
+            f"sources: {why}; {len(left)} file(s) not read: {shown} (a plain folder gives only {' '.join(SOURCE_SUFFIXES)} files)",
+            file=sys.stderr,
+        )
+
+
 def resolve_sources(paths: list[Path], recursive: bool = False) -> list[Path]:
     """Expand --source paths to a list of files, order preserved and duplicates dropped.
 
-    A file yields itself whatever its suffix. A folder yields its readable files sorted by
-    name: .md, .txt, .pdf, .html, .htm and .url, the set sources.py knows how to read. It is
-    not searched recursively unless `recursive` is set, so naming a folder cannot quietly
-    pull in a subtree.
+    A file yields itself whatever its suffix. A folder inside a git work tree yields the files git
+    tracks under it, of any suffix, minus lockfiles, vendored or generated code, files named like
+    secrets, binaries and symlinks, each skip named on stderr (code_skip_reason). Any other folder
+    yields its readable files sorted by name: .md, .txt, .pdf, .html, .htm and .url, the set
+    sources.py knows how to read, and names the files it leaves out. It is not searched
+    recursively unless `recursive` is set, so naming a folder cannot quietly pull in a subtree.
     """
     files: list[Path] = []
     seen: set[Path] = set()
+    git = shutil.which("git") is not None
     for path in paths:
         if path.is_file():
             found = [path]
         elif path.is_dir():
-            candidates = path.rglob("*") if recursive else path.iterdir()
-            # sources.readable_file skips symlinks: a folder is pointed at material, not
-            # curated file by file, so a link out of it is the case to refuse.
-            found = sorted(
-                (p for p in candidates if sources.readable_file(p) and p.suffix.lower() in SOURCE_SUFFIXES),
-                key=lambda p: p.name,
-            )
-            if not found:
-                raise SourceError(f"{path} holds no readable source files ({', '.join(SOURCE_SUFFIXES)})")
+            tracked = git_tracked(path) if git else None
+            if tracked:
+                found = read_git_folder(path, tracked)
+            else:
+                if not git:
+                    why = f"git is not on PATH, so {path} is read as a plain folder"
+                elif tracked is None:
+                    why = f"{path} is not a git repository"
+                else:
+                    why = f"git tracks no files under {path}, so it is read as a plain folder"
+                    # Unusual enough to say even when nothing is left out: the folder sits in a repository.
+                    print(f"sources: {why}", file=sys.stderr)
+                candidates = list(path.rglob("*") if recursive else path.iterdir())
+                note_not_read(path, candidates, why)
+                # sources.readable_file skips symlinks: a folder is pointed at material, not
+                # curated file by file, so a link out of it is the case to refuse.
+                found = sorted(
+                    (p for p in candidates if sources.readable_file(p) and p.suffix.lower() in SOURCE_SUFFIXES),
+                    key=lambda p: p.name,
+                )
+                if not found:
+                    raise SourceError(f"{path} holds no readable source files ({', '.join(SOURCE_SUFFIXES)})")
         else:
             raise SourceError(f"{path} does not exist")
         for f in found:
@@ -72,19 +215,108 @@ def resolve_sources(paths: list[Path], recursive: bool = False) -> list[Path]:
     return files
 
 
+RANK_WORD = re.compile(r"[a-z0-9]+")
+# Words too common to say which file a question is about.
+RANK_STOPWORDS = frozenset(
+    "a an and are as at be by can could did do does for from has have how in into is it its of on or "
+    "should that the this to up was were what when where whether which who why will with would".split()
+)
+LEFT_UNMATCHED = "matched none of the questions"
+LEFT_OVER_CAP = "over the word cap after better matches"
+
+
+def select_by_questions(files: list[Path], questions: list[str], max_words: int) -> tuple[list[Path], list[tuple[Path, str]]]:
+    """Over the cap, let the questions choose the files: (kept in path order, [(left out, why)] in path order).
+
+    Under the cap, or with no questions, every file is kept and the cap cuts as before. Otherwise
+    each file scores, per question, the number of the question's words its text and path hold
+    (then how often, then path order); the questions take turns picking their best file not yet
+    taken, skipping any that would pass the cap, and a file no question matched is left out.
+    When nothing fits at all, the best match for the first question that matched anything is kept
+    and cut at the cap with the usual marker.
+    """
+    if not questions:
+        return files, []
+    texts: dict[Path, str] = {}
+    unreadable: dict[Path, str] = {}
+    for f in files:
+        try:
+            texts[f] = sources.read_one(f, None)[0]
+        except Exception as e:  # any reader failure (a corrupt PDF, a permission error) is named below
+            texts[f] = ""
+            unreadable[f] = f"could not be read: {type(e).__name__}: {e}"
+    counts = {f: len(texts[f].split()) for f in files}
+    if sum(counts.values()) <= max_words:
+        return files, []
+    tokens = {f: Counter(RANK_WORD.findall(f"{f.as_posix()} {texts[f]}".lower())) for f in files}
+    rankings = []
+    for q in questions:
+        terms = set(RANK_WORD.findall(q.lower())) - RANK_STOPWORDS
+        scored = []
+        for i, f in enumerate(files):
+            if f in unreadable:
+                continue
+            held = terms.intersection(tokens[f])
+            if held:
+                scored.append((-len(held), -sum(tokens[f][t] for t in held), i, f))
+        rankings.append([f for *_, f in sorted(scored)])
+    # Chosen before the loop empties the rankings: the fallback when nothing fits under the cap.
+    first_best = next((r[0] for r in rankings if r), files[0])
+    kept: list[Path] = []
+    over: set[Path] = set()
+    used = 0
+    while any(rankings):
+        for ranking in rankings:
+            while ranking and (ranking[0] in kept or ranking[0] in over):
+                ranking.pop(0)
+            if not ranking:
+                continue
+            f = ranking.pop(0)
+            if used + counts[f] <= max_words:
+                kept.append(f)
+                used += counts[f]
+            else:
+                over.add(f)
+    if not kept:
+        kept = [first_best]
+        over.discard(first_best)
+    left = [(f, unreadable.get(f) or (LEFT_OVER_CAP if f in over else LEFT_UNMATCHED)) for f in files if f not in kept]
+    return [f for f in files if f in kept], left
+
+
+def marker_labels(source_files: list[Path]) -> list[str]:
+    """The name each source's marker carries: its basename, or where two sources share one, the
+    shortest trailing path that tells them apart (`engines/__init__.py`, `writers/__init__.py`).
+
+    Read from the resolved path, so the write step and the render's grounding gate, which
+    reopens the same files from the script's frontmatter, label them alike.
+    """
+    parts = [f.resolve().parts for f in source_files]
+    depth = [1] * len(parts)
+    while True:
+        labels = ["/".join(p[-d:]) for p, d in zip(parts, depth)]
+        seen = Counter(labels)
+        clashing = [i for i, label in enumerate(labels) if seen[label] > 1 and depth[i] < len(parts[i])]
+        if not clashing:
+            return labels
+        for i in clashing:
+            depth[i] += 1
+
+
 def build_writer_input(
     source_files: list[Path], fetch: sources.Fetch | None = None, max_words: int | None = None
 ) -> str:
     """Join source files into one writer input, each behind a marker naming its file.
 
     The contract, which FEATURE-000017's grounding checker and Synthesis mode parse:
-    each source opens with a line that is exactly `<<< source: <basename> >>>`, where the
-    basename is the file's name without its folders, and no other line in the input starts
-    with `<<< source:`. A marker is followed by a blank line, then that source's text with
+    each source opens with a line that is exactly `<<< source: <label> >>>`, where the label
+    is the file's name without its folders, or for sources sharing a name the shortest trailing
+    path that tells them apart (marker_labels), and no other line in the input starts with
+    `<<< source:`. A marker is followed by a blank line, then that source's text with
     trailing whitespace stripped; a blank line separates one source from the next. Sources
     keep the order they are given in, which is the caller's order, so the input is stable
-    across runs. A source whose own text forges a marker line raises SourceError, and so
-    do two sources sharing a basename, since the marker could not tell them apart.
+    across runs. A source whose own text forges a marker line raises SourceError, and so does
+    the same file given twice, since no label could tell its two copies apart.
 
     A source's own leading YAML frontmatter (a `---` fenced block at the top) is metadata
     about that file, not material, and is stripped before marking, so the only `---` block
@@ -96,12 +328,12 @@ def build_writer_input(
     is supplied, since nothing leaves the machine by default. `max_words` caps the finished
     input with a visible marker rather than cutting silently.
     """
-    names = [s.name for s in source_files]
-    for name in names:
-        if names.count(name) > 1:
-            raise SourceError(f"two sources share the name {name}; markers carry basenames, so rename one")
+    labels = marker_labels(source_files)
+    twice = [label for label, n in Counter(labels).items() if n > 1]
+    if twice:
+        raise SourceError(f"{twice[0]} is given twice as a source; name it once")
     blocks: list[str] = []
-    for source in source_files:
+    for source, label in zip(source_files, labels):
         try:
             raw, notes = sources.read_one(source, fetch)
         except OSError:
@@ -120,26 +352,23 @@ def build_writer_input(
         # is what tells the checker which source a claim came from.
         if any(line.lstrip().startswith("<<< source:") for line in text.splitlines()):
             raise SourceError(f"{source} contains a line starting with '<<< source:'")
-        blocks.append(f"{SOURCE_MARKER.format(name=source.name)}\n\n{text.rstrip()}")
+        blocks.append(f"{SOURCE_MARKER.format(name=label)}\n\n{text.rstrip()}")
     if max_words is not None:
         blocks = cap_blocks(blocks, max_words)
     return "\n\n".join(blocks)
 
 
 def source_words(writer_input: str, context: list[Path] = ()) -> int:
-    """Words in the writer input, less each context block (its marker line and its text).
+    """Words of material in the writer input: each source's text, without its marker line, and
+    without the context blocks.
 
-    A scaled budget measures the material the episode is about; background would lengthen it.
+    A scaled budget measures the material the episode is about; background would lengthen it,
+    and a marker line is a label, not material, which is also how cap_blocks counts the cap.
     """
     from podcaster.grounding_check import split_sources
 
     names = {c.name for c in context}
-    background = sum(
-        len(SOURCE_MARKER.format(name=name).split()) + len(text.split())
-        for name, text in split_sources(writer_input)
-        if name in names
-    )
-    return len(writer_input.split()) - background
+    return sum(len(text.split()) for name, text in split_sources(writer_input) if name not in names)
 
 
 def cap_blocks(blocks: list[str], max_words: int) -> list[str]:
@@ -212,7 +441,7 @@ def writer_prompt_paths(cfg: dict) -> list[tuple[str, str]]:
     return [(label, wcfg[key]) for label, key in (("rules:", "rules"), ("[S1]:", "s1"), ("[S2]:", "s2")) if wcfg.get(key)]
 
 
-def episode_brief(cfg: dict, fmt: dict, focus: str, words: int, context: list[Path] = ()) -> str:
+def episode_brief(cfg: dict, fmt: dict, focus: str, words: int, context: list[Path] = (), questions: list[str] = ()) -> str:
     """The shared episode brief: budget, format, structure, focus and the voices.
 
     Built here rather than in a writer, because every writer gets the same text. `manual`
@@ -232,12 +461,13 @@ def episode_brief(cfg: dict, fmt: dict, focus: str, words: int, context: list[Pa
         hosts_voices=voices,
         outline_weights=outline_weights(cfg),
         context=[c.name for c in context],
+        questions=list(questions),
     )
     return writers.brief(wcfg, words)
 
 
 def build_brief(
-    cfg: dict, mode: modes.Mode, fmt: dict, focus: str, words: int, context: list[Path] = ()
+    cfg: dict, mode: modes.Mode, fmt: dict, focus: str, words: int, context: list[Path] = (), questions: list[str] = ()
 ) -> writers.Brief:
     """Read every prompt part off disk and hand them to the writer as text.
 
@@ -256,7 +486,7 @@ def build_brief(
         mode_brief=mode.brief.read_text(encoding="utf-8"),
         rules=Path(rules_path).read_text(encoding="utf-8") if rules_path and Path(rules_path).is_file() else "",
         personas=personas,
-        episode=episode_brief(cfg, fmt, focus, words, context),
+        episode=episode_brief(cfg, fmt, focus, words, context, questions),
     )
 
 
@@ -268,6 +498,7 @@ def script_frontmatter(
     words: int,
     fmt: str = "",
     context: list[Path] = (),
+    questions: list[str] = (),
 ) -> str:
     """The block a saved script opens with, so render.py can gate it with no live handoff.
 
@@ -290,6 +521,9 @@ def script_frontmatter(
     ]
     if context:
         lines.append(f"context: {', '.join(portable_source_path(c) for c in context)}")
+    if questions:
+        # The structure gate holds the script's outline to these.
+        lines.append(f"questions: {QUESTION_SEPARATOR.join(questions)}")
     lines += [
         f"words: {words}",
         "---",
@@ -336,6 +570,7 @@ def write_instruction(
     counted: int,
     words: int,
     frontmatter: str,
+    questions: list[str] = (),
 ) -> str:
     """The mode, brief, target, budget, frontmatter and source paths, then the writer input.
 
@@ -363,7 +598,7 @@ def write_instruction(
         frontmatter,
         f"words: is the budget; replace it with the finished script's own count before saving.",
     ]
-    lines += ["", episode_brief(cfg, fmt, focus, words, context)]
+    lines += ["", episode_brief(cfg, fmt, focus, words, context, questions)]
     lines += ["", "sources:"]
     lines += [f"  {s}" for s in source_files]
     if context:
@@ -393,6 +628,7 @@ WRITE_EXAMPLES = """examples:
   podgen write --source ~/notes/project --episode A        # the brief; exit 5 until the script exists
   podgen write --source ~/notes/project --episode A --json # the same as one JSON object on stdout
   podgen write --source ~/notes/project --context ~/notes/background --episode A   # background, not the subject
+  podgen write --source ~/notes/book.pdf --question "What does it argue?" --question "Where is it weakest?"   # your outline
 
 stdout: the script's path once it exists, or with --json one object (script, exists,
 budget_words, frontmatter, instruction, ...). The brief goes to stderr. Only `--fetch`
@@ -443,7 +679,9 @@ def build_parser(prog: str = "podgen run") -> argparse.ArgumentParser:
         type=Path,
         required=True,
         help=(
-            "one or more files or folders to read: a file is read whatever its suffix; a folder gives its "
+            "one or more files or folders to read: a file is read whatever its suffix. A folder inside a git "
+            "repository gives every file git tracks under it, subfolders included, skipping lockfiles, vendored "
+            "code, files named like secrets and binaries, each named on stderr. Any other folder gives its "
             ".md .txt .pdf .html .htm .url files, not its subfolders (see --recursive). Required: it builds "
             "the brief and a new script's sources: line. To render a finished script on its own, use "
             "podgen render --script"
@@ -493,6 +731,20 @@ def build_parser(prog: str = "podgen run") -> argparse.ArgumentParser:
     )
     ap.add_argument("--length", default="default", choices=sorted(LENGTH_SCALE), help="scale the word budget: short 0.5, default 1.0, long 1.6")
     ap.add_argument("--focus", default="", help="one instruction for this episode only, e.g. what to dwell on or the listener's level")
+    ap.add_argument(
+        "--question",
+        action="append",
+        default=[],
+        metavar="TEXT",
+        help="one of your own questions for the episode; repeat it for each. Together they are the outline, in "
+        "the order given, and the structure gate holds the script to them",
+    )
+    ap.add_argument(
+        "--questions",
+        type=Path,
+        metavar="FILE",
+        help="a file of your questions, one per non-blank line, read before any --question",
+    )
     ap.add_argument(
         "--writer",
         default=None,
@@ -555,11 +807,39 @@ def main(argv: list[str] | None = None, prog: str = "podgen run") -> int:
     the render), so --help, a usage error and the manual write step never touch it."""
     ap = build_parser(prog)
     args = ap.parse_args(argv)
+    try:
+        args.outline = outline_questions(args.questions, args.question)
+    except ValueError as e:
+        ap.error(str(e))
     if prog.endswith("write"):
         given = ["--" + f.replace("_", "-") for f in RENDER_ONLY if getattr(args, f)]
         if given:
             ap.error(f"{', '.join(given)} only apply to a render; podgen write never renders. Use podgen run or podgen render")
     return run_args(args)
+
+
+def outline_questions(questions_file: Path | None, questions: list[str]) -> list[str]:
+    """The user's questions, the file's lines first, then each --question. Raises ValueError naming the problem.
+
+    They are recorded in the frontmatter joined by " | ", so a question may not hold a bar.
+    """
+    found = []
+    if questions_file is not None:
+        try:
+            lines = questions_file.expanduser().read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError) as e:
+            raise ValueError(f"--questions: cannot read {questions_file}: {e}; pass a text file with one question per line") from e
+        found = [line.strip() for line in lines if line.strip()]
+        if not found:
+            raise ValueError(f"--questions: {questions_file} holds no questions; write one per line")
+    found += [q.strip() for q in questions if q.strip()]
+    for q in found:
+        # A line break would let a question write its own frontmatter key, which the gates trust.
+        if len(q.splitlines()) != 1 or not q.isprintable():
+            raise ValueError(f"a question must be one line of plain text, with no line break or control character: {q!r}")
+        if "|" in q:
+            raise ValueError(f"a question may not contain '|', which separates them in the script's frontmatter: {q!r}")
+    return found
 
 
 def locked(step: str, fn, *fn_args):
@@ -612,6 +892,10 @@ def run_args(args: argparse.Namespace) -> int:
         return exits.NO_SOURCE
     fetch = sources.default_fetch if args.fetch else None
     max_words = int(cfg.get("sources", {}).get("max_words", sources.DEFAULT_MAX_WORDS))
+    # Over the cap, the user's questions choose which sources the writer sees; each one left out is named.
+    source_files, left_out = select_by_questions(source_files, args.outline, max_words)
+    for f, why in left_out:
+        print(f"sources: left out {printable(f.name)}: {why}", file=sys.stderr)
 
     try:
         fmt = episode_format(cfg, args.format)
@@ -624,6 +908,9 @@ def run_args(args: argparse.Namespace) -> int:
         "format": fmt["name"],
         "sources": [str(s) for s in source_files],
         "context": [str(c) for c in context_files],
+        "questions": args.outline,
+        "cut": [{"source": str(f), "reason": why} for f, why in left_out],
+        "max_words": max_words,
     }
     script, version = latest_script(args.date, episode, scripts_dir)
     if script is None or args.new_version:
@@ -636,7 +923,7 @@ def run_args(args: argparse.Namespace) -> int:
             counted = source_words(writer_input, context_files)
             budget = episode_budget(cfg, mode, fmt, LENGTH_SCALE[args.length], counted)
             frontmatter = script_frontmatter(
-                args.date, episode, mode.spec.name, source_files, budget, fmt["name"], context_files
+                args.date, episode, mode.spec.name, source_files, budget, fmt["name"], context_files, args.outline
             )
             instruction = write_instruction(
                 target,
@@ -651,6 +938,7 @@ def run_args(args: argparse.Namespace) -> int:
                 counted,
                 budget,
                 frontmatter,
+                args.outline,
             )
         except SourceError as e:
             print(f"no source: {e}", file=sys.stderr)
@@ -667,6 +955,7 @@ def run_args(args: argparse.Namespace) -> int:
             exists=False,
             writer=writer_name,
             budget_words=budget,
+            source_words=counted,
             brief=str(mode.brief),
             frontmatter=frontmatter,
             instruction=instruction,
@@ -694,7 +983,7 @@ def run_args(args: argparse.Namespace) -> int:
 
         def write_script() -> str:
             return writer.write(
-                build_brief(cfg, mode, fmt, args.focus, budget, context_files),
+                build_brief(cfg, mode, fmt, args.focus, budget, context_files, args.outline),
                 writer_input,
                 budget,
                 model_id=cfg.get("writer", {}).get(f"{writer_name}_model"),
