@@ -39,15 +39,15 @@ You need:
 Install a release. Every release is tagged `v<version>` on the [releases page](https://github.com/thefilesareinthecomputer/podcaster/releases). Without a clone, install straight from GitHub:
 
 ```bash
-uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.5.0 \
-  -c https://raw.githubusercontent.com/thefilesareinthecomputer/podcaster/v0.5.0/constraints.txt
+uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v0.6.1 \
+  -c https://raw.githubusercontent.com/thefilesareinthecomputer/podcaster/v0.6.1/constraints.txt
 podgen --version
 ```
 
 From a clone, install the release tag straight out of it. Run this inside the clone; the checkout and any work in it stay as they are:
 
 ```bash
-c="$(mktemp)" && git fetch --tags && git show v0.5.0:constraints.txt > "$c" && uv tool install --reinstall "git+file://$PWD@v0.5.0" -c "$c"; rm -f "$c"
+c="$(mktemp)" && git fetch --tags && git show v0.6.1:constraints.txt > "$c" && uv tool install --reinstall "git+file://$PWD@v0.6.1" -c "$c"; rm -f "$c"
 ```
 
 The release's pins go to a private temp file, each step runs only if the one before it worked, and the temp file is removed either way.
