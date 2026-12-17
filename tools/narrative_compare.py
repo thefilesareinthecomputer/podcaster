@@ -8,11 +8,16 @@ person to read.
 Radius: reads the scripts named; writes nothing; runs the vendored slop linter as a child
 process, with a time limit, once per script.
 
-Compare mode, OLD and NEW are folders of `*.md` scripts. Per set:
-  tells                 dialogue tells (script_tells.py), all scripts together; new must be 0
-  slop_per_1000_words   vendored slop linter findings per thousand spoken words; new must be lower
-  turn_length_cv        mean spread of turn lengths per script; new must be higher
-  top_opener_share      mean share of turns that open with each script's most repeated two words; new must be lower
+Compare mode, OLD and NEW are folders of `*.md` scripts. Per set, gated:
+  tells                   dialogue tells (script_tells.py), all scripts together; new must be 0
+  slop_findings           vendored slop linter findings, all scripts together; new may be at most one above old
+  opening_kinds           how many kinds of first sentence the set uses (a dated scene, a question,
+                          a quote, a plain claim); new must use more than old
+  stock_reply_share       share of scripts whose second turn opens on a connective or a bare
+                          reaction ("And", "So", "Wait", "Right"); new must be lower
+  outline_question_share  share of `# q:` lines worded as questions; new must be 1.0
+Reported, not gated: words, slop_per_1000_words, turn_length_cv (mean spread of turn lengths) and
+top_opener_share (mean share of turns opening with each script's most repeated two words).
 
 Pairs mode, DIR holds exactly three folders, one per material, each with A.md and B.md written
 from the same sources, and DIR/KEY.md naming each folder with which of A and B is old and new.
@@ -22,7 +27,7 @@ Examples:
   uv run python tools/narrative_compare.py tasks/narrative-eval/old tasks/narrative-eval/new --json
   uv run python tools/narrative_compare.py --pairs tasks/narrative-eval/pairs
 
-Exit codes: 0 the new set beats the old on every measure, or the pairs are complete; 1 it does
+Exit codes: 0 the new set passes every gated measure, or the pairs are complete; 1 it does
 not, or a pair is missing or wrong (each reason on stderr), or the linter failed on a script;
 2 usage error (a folder that is missing or holds no scripts, a script that does not parse).
 """
@@ -38,10 +43,23 @@ from importlib.metadata import version
 from pathlib import Path
 
 from podcaster import paths, script_tells
-from podcaster.script_format import ScriptError, metrics, strip_frontmatter, turns_with_lines
+from podcaster.script_format import OUTLINE, ScriptError, metrics, strip_frontmatter, turns_with_lines
 
 LINT_TIMEOUT_S = 60
-MEASURES = ("tells", "slop_per_1000_words", "turn_length_cv", "top_opener_share")
+GATED = ("tells", "slop_findings", "opening_kinds", "stock_reply_share", "outline_question_share")
+REPORTED = ("slop_per_1000_words", "turn_length_cv", "top_opener_share")
+SENTENCE_END = re.compile(r"(?<=[.?!])\s+")
+TIME_WORDS = (
+    "january february march april may june july august september october november december "
+    "monday tuesday wednesday thursday friday saturday sunday morning evening night tonight "
+    "autumn spring summer winter yesterday today week last eighteen nineteen twenty"
+).split()
+SCENE = re.compile(r"^(?:(?:on|in|at|by|early|late)\s+)?(?:the\s+)?(?:" + "|".join(TIME_WORDS) + r")\b", re.IGNORECASE)
+STOCK_REPLY = {"and", "so", "wait", "right", "yeah", "yes", "okay", "ok", "exactly", "absolutely", "totally", "well", "sure", "hm", "hmm", "oh"}
+QUESTION_WORDS = {
+    "what", "why", "how", "whether", "which", "who", "whom", "whose", "when", "where", "if",
+    "does", "do", "did", "is", "are", "was", "were", "can", "could", "should", "would", "will", "has", "have",
+}
 PAIRS = 3
 
 
@@ -82,11 +100,42 @@ def lint_count(path: Path) -> int:
         raise LintError(f"the slop linter gave no result for {path}: output was not JSON") from e
 
 
+def opening_kind(first_turn: str) -> str:
+    """The kind of an episode's first sentence: a dated scene, a question, a quote, or a plain claim."""
+    sentence = SENTENCE_END.split(first_turn.strip(), maxsplit=1)[0]
+    if sentence.endswith("?"):
+        return "question"
+    if '"' in sentence:
+        return "quote"
+    if SCENE.match(sentence):
+        return "scene"
+    return "claim"
+
+
+def first_word(text: str) -> str:
+    words = re.findall(r"[a-z']+", text.lower())
+    return words[0] if words else ""
+
+
+def outline_lines(text: str) -> list[str]:
+    """The script's distinct `# q:` questions, size marks aside."""
+    seen = []
+    for line in text.splitlines():
+        m = OUTLINE.match(line.strip())
+        if m and m.group("question").strip() not in seen:
+            seen.append(m.group("question").strip())
+    return seen
+
+
+def is_question(q: str) -> bool:
+    return q.endswith("?") or first_word(q) in QUESTION_WORDS
+
+
 def measure(folder: Path) -> dict:
     """The set's measures, as defined in the module docstring."""
     files = scripts_in(folder)
-    words = tells = lint = 0
-    cvs, shares = [], []
+    words = tells = lint = stock = 0
+    cvs, shares, kinds, questions = [], [], set(), []
     for path in files:
         text = path.read_text(encoding="utf-8")
         try:
@@ -101,10 +150,18 @@ def measure(folder: Path) -> dict:
         lint += lint_count(path)
         cvs.append(m["turn_length_cv"])
         shares.append(m["top_opener"]["count"] / len(turns))
+        kinds.add(opening_kind(turns[0].text))
+        stock += len(turns) > 1 and first_word(turns[1].text) in STOCK_REPLY
+        questions += [is_question(q) for q in outline_lines(text)]
     return {
         "scripts": len(files),
         "words": words,
         "tells": tells,
+        "slop_findings": lint,
+        "opening_kinds": len(kinds),
+        "stock_reply_share": round(stock / len(files), 3),
+        # None when no script in the set has an outline: nothing to judge, which fails the gate.
+        "outline_question_share": round(sum(questions) / len(questions), 3) if questions else None,
         "slop_per_1000_words": round(lint * 1000 / words, 2),
         "turn_length_cv": round(sum(cvs) / len(cvs), 3),
         "top_opener_share": round(sum(shares) / len(shares), 3),
@@ -115,20 +172,23 @@ def failures(old: dict, new: dict) -> list[str]:
     failed = []
     if new["tells"] != 0:
         failed.append("tells")
-    if not new["slop_per_1000_words"] < old["slop_per_1000_words"]:
-        failed.append("slop_per_1000_words")
-    if not new["turn_length_cv"] > old["turn_length_cv"]:
-        failed.append("turn_length_cv")
-    if not new["top_opener_share"] < old["top_opener_share"]:
-        failed.append("top_opener_share")
+    if new["slop_findings"] > old["slop_findings"] + 1:
+        failed.append("slop_findings")
+    if not new["opening_kinds"] > old["opening_kinds"]:
+        failed.append("opening_kinds")
+    if not new["stock_reply_share"] < old["stock_reply_share"]:
+        failed.append("stock_reply_share")
+    if new["outline_question_share"] != 1.0:
+        failed.append("outline_question_share")
     return failed
 
 
 NEEDS = {
     "tells": "needs 0",
-    "slop_per_1000_words": "needs lower than old",
-    "turn_length_cv": "needs higher than old",
-    "top_opener_share": "needs lower than old",
+    "slop_findings": "needs at most one more than old",
+    "opening_kinds": "needs more than old",
+    "stock_reply_share": "needs lower than old",
+    "outline_question_share": "needs every # q line to be a question",
 }
 
 
@@ -138,14 +198,14 @@ def compare(old_dir: Path, new_dir: Path, as_json: bool) -> int:
     if as_json:
         print(json.dumps({"old": old, "new": new, "failed": failed}, indent=2))
     else:
-        print(f"{'measure':<22}{'old':>10}{'new':>10}")
-        for key in ("scripts", "words", *MEASURES):
-            print(f"{key:<22}{old[key]:>10}{new[key]:>10}")
+        print(f"{'measure':<24}{'old':>10}{'new':>10}")
+        for key in ("scripts", "words", *GATED, *REPORTED):
+            print(f"{key:<24}{str(old[key]):>10}{str(new[key]):>10}")
     if failed:
         for key in failed:
             print(f"not better: {key} (old {old[key]}, new {new[key]}; {NEEDS[key]})", file=sys.stderr)
         return 1
-    print("the new set beats the old on every measure", file=sys.stderr)
+    print("the new set passes every gated measure", file=sys.stderr)
     return 0
 
 

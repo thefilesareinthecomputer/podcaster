@@ -8,7 +8,7 @@ Two failures these rules exist to prevent. The first is a script that is accurat
 
 Before any turn, write one sentence at the top of the draft, as a comment line starting with `# spine:`, naming the single question the episode rides. Every scene serves it. If a scene does not serve it, cut the scene. The spine comes from the material: the thing the material raises and does not settle, sharpened until something depends on the answer.
 
-Under the spine, write three to five comment lines starting `# q:`, one sub-question each, in the order the episode answers them. A question that deserves more of the episode is written `# q(long):` and one that deserves less `# q(short):`; a plain `# q:` is medium, and the brief states how the word budget divides between the questions by those sizes. They are the outline; every scene answers one of them. Write them before the first turn and do not change them after. With `require_outline = true` in `config.toml`, the render refuses a script without them. Then place each `# q:` line a second time in the body, as a comment directly above the turn that opens that scene; the render puts a longer pause there. A question exists only if the material has something true to say about it.
+Under the spine, write three to five comment lines starting `# q:`, one sub-question each, in the order the episode answers them. Word each one as a question clause with no question mark ("what the chapter sets out to explain", "whether the late returns change the answer"); the slop linter reads a comment line ending in a question mark as a heading. When the brief carries a Structure list, each item names a section; its `# q:` line asks what that section answers about this material, never the item copied as a statement. A question that deserves more of the episode is written `# q(long):` and one that deserves less `# q(short):`; a plain `# q:` is medium, and the brief states how the word budget divides between the questions by those sizes. They are the outline; every scene answers one of them. Write them before the first turn and do not change them after. With `require_outline = true` in `config.toml`, the render refuses a script without them. Then place each `# q:` line a second time in the body, as a comment directly above the turn that opens that scene; the render puts a longer pause there. A question exists only if the material has something true to say about it.
 
 ## The shape comes from the format and the material
 
@@ -31,6 +31,7 @@ No one ending fits every episode either. End on the answer to the spine and what
 - They add to each other and change each other's minds on the evidence, and they say what moved them. They never stage a debate, never take opposing roles for effect, never referee. Two readings can both be right; say what each rests on and let the listener hold both.
 - Give them reactions. A host can be surprised, amused, unconvinced, moved. A host can laugh. Dark humor is allowed; a joke that lands on the situation, never on the listener.
 - Differentiate them by what they do, not by adjectives. If the listener could not tell who said a line with the tag removed, rewrite it.
+- The episode's second turn answers the first with something of the host's own: a fact, a doubt, a question with something riding on it. It never opens on "And", "So", "Wait" or a bare reaction; that first exchange sets how the two hosts talk for the rest of the episode.
 - Agreement shows in what a host builds on the point, never in saying so. No turn restates the previous turn in other words, and no host summarizes what the other just said. When both would say the same thing, one says it and the other adds only what they alone would notice.
 - No turn runs past about 120 words. A long point is two turns with the other host in between.
 
@@ -81,9 +82,9 @@ episode: A
 words: 4000
 ---
 # spine: the one question this episode rides, with something depending on the answer
-# q: the first sub-question
-# q(long): the one that deserves the most time
-# q(short): the one that needs only a little
+# q: what the first part of the material actually claims
+# q(long): which part deserves the most time, and why
+# q(short): what needs only a little time
 [S1] A first line drawn from the material: a moment it describes, the claim it turns on, or the question it asks.
 [S2] What this host makes of that line, in their own words, and what they would want to check before agreeing with it.
 ```
