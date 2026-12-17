@@ -594,6 +594,7 @@ class Gated:
     turns: list
     mode_name: str
     sources: list[Path]
+    context: list[Path] = field(default_factory=list)
     results: dict[str, str] = field(default_factory=dict)
     reports: dict[str, list[str]] = field(default_factory=dict)
     metrics: dict = field(default_factory=dict)
@@ -750,7 +751,7 @@ def run_gates(script: Path, cfg: dict, mode_override: str | None, allow: dict[st
                 coverage_reason = refusal
         failed["grounding"] = grounding_report if refusal is not None else []
 
-    gated = Gated(0, script_bytes, text, meta, turns, mode_name, sources)
+    gated = Gated(0, script_bytes, text, meta, turns, mode_name, sources, context)
     # Measured, not gated: how the words fell against the plan the outline states.
     gated.metrics = dict(
         metrics(turns),
@@ -961,6 +962,7 @@ def render_args(args: argparse.Namespace) -> int:
         "rubric_gate": gated.results["rubric"],
         "grounding_gate": gated.results["grounding"],
         "sources": [str(s) for s in sources],
+        "context": [str(c) for c in gated.context],
         "first_render_gate": gate_result,
         "turns": len(turns),
         "words": word_count(turns),
@@ -994,8 +996,8 @@ CHECK_EXAMPLES = """examples:
   podgen check --fixture
 
 stdout: one line per gate, `<gate> <result>` (passed, failed, or skipped with the reason),
-or with --json one object with `ok`, `exit_code`, a `gates` map of {result, report} and
-the script's `metrics`: `sections`, each planned question's words against its plan,
+or with --json one object with `ok`, `exit_code`, the `sources` and `context` the gates read,
+a `gates` map of {result, report} and the script's `metrics`: `sections`, each planned question's words against its plan,
 `longest_statement_run`, and `coverage` of each source where the mode's grounding reads them.
 Gate reports and one `sections:` line also go to stderr.
 """
@@ -1034,6 +1036,8 @@ def check_main(argv: list[str] | None = None) -> int:
                     "mode": gated.mode_name,
                     "format": gated.meta.get("format"),
                     "words": word_count(gated.turns),
+                    "sources": [str(s) for s in gated.sources],
+                    "context": [str(c) for c in gated.context],
                     "metrics": gated.metrics,
                     "ok": gated.code == 0,
                     "exit_code": gated.code,
