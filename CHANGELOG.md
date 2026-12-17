@@ -3,7 +3,7 @@
 What each release changes, newest first. Work merged into `develop` goes under Unreleased;
 the release PR into `main` turns that heading into the version.
 
-## Unreleased
+## v0.6.0 - 2026-12-16
 
 - The render log and `podgen check --json` list the `context` files the script's frontmatter
   names; `check --json` also lists the `sources`.
