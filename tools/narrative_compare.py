@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Compare two sets of episode scripts, or check a folder of blind A/B pairs.
 
-Purpose: the gate for the narrative template work (tasks/SPEC-NARRATIVE.md, R7 and R8). Scripts
-written under the old template and under the new one, from the same material, are measured
-the same way; the new set has to beat the old one on every measure before anything goes to a
-person to read.
+Purpose: the gate for changing the template's prompts (README, Development, "Comparing two
+versions of the template"). Scripts written under the old prompts and under the new ones, from
+the same material, are measured the same way; the new set has to pass every gated measure
+before anything goes to a person to read.
 Radius: reads the scripts named; writes nothing; runs the vendored slop linter as a child
 process, with a time limit, once per script.
 
@@ -23,9 +23,9 @@ Pairs mode, DIR holds exactly three folders, one per material, each with A.md an
 from the same sources, and DIR/KEY.md naming each folder with which of A and B is old and new.
 
 Examples:
-  uv run python tools/narrative_compare.py tasks/narrative-eval/old tasks/narrative-eval/new
-  uv run python tools/narrative_compare.py tasks/narrative-eval/old tasks/narrative-eval/new --json
-  uv run python tools/narrative_compare.py --pairs tasks/narrative-eval/pairs
+  uv run python tools/narrative_compare.py old-scripts/ new-scripts/
+  uv run python tools/narrative_compare.py old-scripts/ new-scripts/ --json
+  uv run python tools/narrative_compare.py --pairs pairs/
 
 Exit codes: 0 the new set passes every gated measure, or the pairs are complete; 1 it does
 not, or a pair is missing or wrong (each reason on stderr), or the linter failed on a script;

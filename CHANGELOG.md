@@ -24,6 +24,8 @@ the release PR into `main` turns that heading into the version.
 - `podgen write`'s instruction for a person or agent writing the script now names the show's
   rules file and both persona files beside the mode's brief, since the template's briefs no longer
   repeat the shared rules.
+- A `[render]` or `[rubric]` written as a plain value instead of a table is a config error
+  (exit 1) naming the table, instead of a traceback.
 - `tools/narrative_compare.py` (development only, not installed) compares two sets of scripts on
   tells, slop findings, opening kinds, the second turn and outline questions, and checks a folder
   of blind A/B pairs.

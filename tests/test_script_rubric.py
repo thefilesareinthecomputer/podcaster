@@ -249,6 +249,18 @@ class ListenerPronounsInConfig(unittest.TestCase):
         self.assertEqual(code, exits.RUBRIC, err)
         self.assertIn("[address] address switches mid-sentence: you with he", err)
 
+    def test_a_rubric_or_render_that_is_not_a_table_is_a_config_error(self):
+        for table in ("rubric", "render"):
+            with self.subTest(table=table), support.show_at() as scripts:
+                cfg = scripts.parent / "config.toml"
+                text = cfg.read_text(encoding="utf-8")
+                self.assertIn(f"[{table}]\n", text)
+                # Every [table] and [table.sub] header is renamed, so the top-level plain value is the only `table`.
+                cfg.write_text(f'{table} = "x"\n' + text.replace(f"[{table}", f"[unused_{table}"), encoding="utf-8")
+                code, _, err = support.run_main(render.check_main, ["--fixture", "--show", str(scripts.parent)])
+                self.assertEqual(code, exits.BAD_INPUT, err)
+                self.assertIn(f"[{table}] must be a table", err)
+
     def test_a_value_that_is_not_a_list_of_words_is_a_config_error(self):
         for bad in ('"he"', "[1]", '["he him"]'):
             with self.subTest(bad=bad):

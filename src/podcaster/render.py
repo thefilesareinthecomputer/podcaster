@@ -138,6 +138,11 @@ def load_config(path: Path) -> dict:
         except tomllib.TOMLDecodeError as e:
             raise ConfigError(f"{path} is not valid TOML: {e}") from e
     root = path.parent
+    # Both tables are read and given defaults below, so a key written as a plain value instead of a
+    # table is refused here with what to write, not left to fail as a traceback.
+    for table in ("render", "rubric"):
+        if table in cfg and not isinstance(cfg[table], dict):
+            raise ConfigError(f"{path}: [{table}] must be a table of settings, got {cfg[table]!r}; write it as a [{table}] section")
     # A show's own files stay inside the show. Allowing all of home would let a show someone
     # else assembled name ~/.ssh/... as a prompt file and put it into the writer's brief.
     for table, key in PATH_KEYS:
