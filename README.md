@@ -315,7 +315,7 @@ uv run podgen --help          # the working tree; the installed podgen stays on 
 
 The repo follows the uv tools SOP: one uv version (0.13.13, pinned in CI and in `pyproject.toml`'s `[tool.uv] required-version`), and the steps below.
 
-**Branches.** Work lands on `develop`, the default branch. `main` changes only by a pull request from `develop`, and every merge into `main` is a release.
+**Branches.** Work lands on `develop`, the default branch. `main` changes only by a pull request from `develop`, and every merge into `main` is a release. A feature branch is deleted, locally and on GitHub, as soon as its pull request merges; `develop` and `main` are never deleted.
 
 **Versions.** The version lives only in `pyproject.toml`.
 - `develop` carries a dev release, for example `0.5.1.dev1`, so a build from it never reports a release's version. CI refuses a PR into `develop` without `.dev`.
