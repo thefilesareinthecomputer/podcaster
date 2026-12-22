@@ -3,6 +3,10 @@
 What each release changes, newest first. Work merged into `develop` goes under Unreleased;
 the release PR into `main` turns that heading into the version.
 
+## Unreleased
+
+- CI: a push to `develop` starts no workflow run. The checks run on every pull request, and the tag job runs after the merge into `main`.
+
 ## v0.6.1 - 2026-12-17
 
 - `podgen write` and `podgen run` take `--question TEXT` (repeatable) and `--questions FILE`: your own

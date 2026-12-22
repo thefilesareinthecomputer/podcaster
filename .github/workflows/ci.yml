@@ -8,9 +8,10 @@ name: ci
 #   uv tool install git+https://github.com/thefilesareinthecomputer/podcaster@v<version> \
 #     -c https://raw.githubusercontent.com/thefilesareinthecomputer/podcaster/v<version>/constraints.txt
 
+# A push to develop starts no run: the checks run on every pull request, and the tag job after the merge.
 on:
   push:
-    branches: [main, develop]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
